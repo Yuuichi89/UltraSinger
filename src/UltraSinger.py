@@ -383,8 +383,9 @@ def merge_syllable_segments(midi_segments: list[MidiSegment],
                              not has_breath_pause)
 
         if should_merge_tilde:
-            new_data[-1].end = data.end
-            new_midi_notes[-1].end = data.end
+            # max(): word timings can overlap, and merging must never shorten a note
+            new_data[-1].end = max(new_data[-1].end, data.end)
+            new_midi_notes[-1].end = max(new_midi_notes[-1].end, data.end)
 
             # For slides: Keep the original note (not the transition note)
             if is_potential_slide and not is_same_note:
@@ -401,8 +402,8 @@ def merge_syllable_segments(midi_segments: list[MidiSegment],
 
         elif should_merge_same_pitch:
             # Merge regular syllable with previous syllable (same pitch)
-            new_data[-1].end = data.end
-            new_midi_notes[-1].end = data.end
+            new_data[-1].end = max(new_data[-1].end, data.end)
+            new_midi_notes[-1].end = max(new_midi_notes[-1].end, data.end)
 
             # Check if current word has space at end before stripping
             has_space = str(data.word).endswith(" ")

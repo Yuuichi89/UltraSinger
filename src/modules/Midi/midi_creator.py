@@ -28,6 +28,9 @@ def create_midi_instrument(midi_segments: list[MidiSegment]) -> object:
     velocity = 100
 
     for i, midi_segment in enumerate(midi_segments):
+        if midi_segment.end <= midi_segment.start:
+            print(f"{ULTRASINGER_HEAD} Skipping note without duration at {midi_segment.start:.2f}s in midi")
+            continue
         note = pretty_midi.Note(velocity, librosa.note_to_midi(midi_segment.note), midi_segment.start, midi_segment.end)
         instrument.notes.append(note)
 

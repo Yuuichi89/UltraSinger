@@ -101,7 +101,8 @@ def create_ultrastar_txt(
                                midi_segment.end - midi_segment.start
                        ) * multiplication
             start_beat = round(second_to_beat(start_time, real_bpm))
-            duration = round(second_to_beat(end_time, real_bpm))
+            # A note needs at least one beat; very short notes would otherwise round to 0
+            duration = max(1, round(second_to_beat(end_time, real_bpm)))
 
             # Fix the round issue, so the beats don’t overlap
             start_beat = max(start_beat, previous_end_beat)
