@@ -1,5 +1,6 @@
 """FFmpeg helper module."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -72,21 +73,28 @@ def remove_audio_from_video(input_video_path: str, output_video_path: str) -> No
 
 
 def is_video_file(file_path: str) -> bool:
-    """Check if file contains video streams using ffprobe"""
+    """Check if file contains a real video stream using ffprobe.
+
+    Cover art embedded in audio files (e.g. an mp3 with a thumbnail) shows up as a
+    video stream with the attached_pic disposition and does not count as video.
+    """
     try:
         _, ffprobe_path = get_ffmpeg_and_ffprobe_paths()
 
         cmd = [
             ffprobe_path,
             "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "stream=codec_type",
-            "-of", "default=noprint_wrappers=1:nokey=1",
+            "-select_streams", "v",
+            "-show_entries", "stream=codec_type:stream_disposition=attached_pic",
+            "-of", "json",
             file_path
         ]
 
         result = subprocess.run(cmd, capture_output=True, text=True)
-        return result.returncode == 0 and result.stdout.strip() == "video"
+        if result.returncode != 0:
+            return False
+        streams = json.loads(result.stdout).get("streams", [])
+        return any(stream.get("disposition", {}).get("attached_pic", 0) == 0 for stream in streams)
     except Exception:
         return False
 
