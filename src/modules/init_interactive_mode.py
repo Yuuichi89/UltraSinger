@@ -3,7 +3,6 @@ from rich.table import Table
 from Settings import Settings  
 from modules.Audio.separation import DemucsModel
 from modules.Speech_Recognition.Whisper import WhisperModel
-from modules.DeviceDetection.device_detection import check_gpu_support
 
 import os  
   
@@ -115,8 +114,6 @@ def configure_additional_options(console, settings, header):
         # Device settings based on CPU usage  
         if settings.force_cpu:  
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"  
-        else:  
-            settings.tensorflow_device, settings.pytorch_device = check_gpu_support()  
   
         # Force Whisper CPU Usage  
         settings.force_whisper_cpu = console.input(  
@@ -165,7 +162,7 @@ def configure_additional_options(console, settings, header):
             f"\n{header} Enter the path to [green]ffmpeg[/green] executable folder (leave empty for default): "
         ).strip()
         if ffmpeg_path:
-            settings.ffmpeg_path = ffmpeg_path
+            settings.user_ffmpeg_path = ffmpeg_path
   
 def init_settings_interactive(settings: Settings) -> Settings:  
     ULTRASINGER_HEAD = "[bold green][UltraSinger][/bold green]"  

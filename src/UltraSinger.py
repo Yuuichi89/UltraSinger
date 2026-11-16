@@ -735,9 +735,9 @@ def main(argv: list[str]) -> None:
     """Main function"""
     print_version(settings.APP_VERSION)
     init_settings(argv)
-    check_requirements()
     if settings.interactive_mode:
         init_settings_interactive(settings)
+    check_requirements()
     run()
     sys.exit()
 
@@ -778,7 +778,7 @@ def init_settings(argv: list[str]) -> Settings:
             settings.input_file_path = arg
         elif opt in ("-o", "--ofile"):
             settings.output_folder_path = arg
-        elif opt in ("--whisper"):
+        elif opt == "--whisper":
             settings.transcriber = "whisper"
 
             #Addition of whisper model choice. Added error handling for unknown models.
@@ -787,42 +787,42 @@ def init_settings(argv: list[str]) -> Settings:
             except ValueError as ve:
                 print(f"{ULTRASINGER_HEAD} The model {arg} is not a valid whisper model selection. Please use one of the following models: {blue_highlighted(', '.join([m.value for m in WhisperModel]))}")
                 sys.exit()
-        elif opt in ("--whisper_align_model"):
+        elif opt == "--whisper_align_model":
             settings.whisper_align_model = arg
-        elif opt in ("--whisper_batch_size"):
+        elif opt == "--whisper_batch_size":
             settings.whisper_batch_size = int(arg)
-        elif opt in ("--whisper_compute_type"):
+        elif opt == "--whisper_compute_type":
             settings.whisper_compute_type = arg
-        elif opt in ("--keep_numbers"):
+        elif opt == "--keep_numbers":
             settings.keep_numbers = True
-        elif opt in ("--language"):
+        elif opt == "--language":
             settings.language = arg
-        elif opt in ("--crepe"):
+        elif opt == "--crepe":
             settings.crepe_model_capacity = arg
-        elif opt in ("--crepe_step_size"):
+        elif opt == "--crepe_step_size":
             settings.crepe_step_size = int(arg)
-        elif opt in ("--plot"):
+        elif opt == "--plot":
             settings.create_plot = True
-        elif opt in ("--midi"):
+        elif opt == "--midi":
             settings.create_midi = True
-        elif opt in ("--disable_hyphenation"):
+        elif opt == "--disable_hyphenation":
             settings.hyphenation = False
-        elif opt in ("--disable_separation"):
+        elif opt == "--disable_separation":
             settings.use_separated_vocal = False
-        elif opt in ("--disable_karaoke"):
+        elif opt == "--disable_karaoke":
             settings.create_karaoke = False
-        elif opt in ("--create_audio_chunks"):
-            settings.create_audio_chunks = arg
-        elif opt in ("--ignore_audio"):
+        elif opt == "--create_audio_chunks":
+            settings.create_audio_chunks = True
+        elif opt == "--ignore_audio":
             settings.ignore_audio = True
-        elif opt in ("--force_cpu"):
+        elif opt == "--force_cpu":
             settings.force_cpu = True
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
-        elif opt in ("--force_whisper_cpu"):
+        elif opt == "--force_whisper_cpu":
             settings.force_whisper_cpu = True
-        elif opt in ("--force_crepe_cpu"):
+        elif opt == "--force_crepe_cpu":
             settings.force_crepe_cpu = True
-        elif opt in ("--format_version"):
+        elif opt == "--format_version":
             if arg == FormatVersion.V0_3_0.value:
                 settings.format_version = FormatVersion.V0_3_0
             elif arg == FormatVersion.V1_0_0.value:
@@ -836,24 +836,26 @@ def init_settings(argv: list[str]) -> Settings:
                     f"{ULTRASINGER_HEAD} {red_highlighted('Error: Format version')} {blue_highlighted(arg)} {red_highlighted('is not supported.')}"
                 )
                 sys.exit(1)
-        elif opt in ("--keep_cache"):
+        elif opt == "--keep_cache":
             settings.keep_cache = True
-        elif opt in ("--musescore_path"):
+        elif opt == "--musescore_path":
             settings.musescore_path = arg
         #Addition of demucs model choice. Work seems to be needed to make sure syntax is same for models. Added error handling for unknown models
-        elif opt in ("--demucs"):
+        elif opt == "--demucs":
             try:
                 settings.demucs_model = DemucsModel(arg)
             except ValueError as ve:
                 print(f"{ULTRASINGER_HEAD} The model {arg} is not a valid demucs model selection. Please use one of the following models: {blue_highlighted(', '.join([m.value for m in DemucsModel]))}")
                 sys.exit()
-        elif opt in ("--cookiefile"):
+        elif opt == "--cookiefile":
             settings.cookiefile = arg
-        elif opt in ("--interactive"):
+        elif opt == "--interactive":
             settings.interactive_mode = True
-        elif opt in ("--quantize_to_key"):
-            settings.quantize_to_key = arg
-        elif opt in ("--ffmpeg"):
+        elif opt == "--quantize_to_key":
+            settings.quantize_to_key = True
+        elif opt == "--disable_quantize_to_key":
+            settings.quantize_to_key = False
+        elif opt == "--ffmpeg":
             settings.user_ffmpeg_path = arg
     if settings.output_folder_path == "":
         if settings.input_file_path.startswith("https:"):
@@ -894,6 +896,7 @@ def arg_options():
         "musescore_path=",
         "keep_numbers",
         "quantize_to_key",
+        "disable_quantize_to_key",
         "interactive",
         "cookiefile=",
         "ffmpeg="
