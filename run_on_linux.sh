@@ -2,10 +2,9 @@
 # Activate virtual environment and run UltraSinger
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$SCRIPT_DIR"
 
 # Check if .venv exists
-if [ ! -d ".venv" ]; then
+if [ ! -d "$SCRIPT_DIR/.venv" ]; then
     echo "Error: Virtual environment not found at .venv"
     echo "Please run one of the installation scripts first:"
     echo "  - install/CPU/linux_cpu.sh (for CPU)"
@@ -14,9 +13,8 @@ if [ ! -d ".venv" ]; then
 fi
 
 # Activate virtual environment
-source .venv/bin/activate
+source "$SCRIPT_DIR/.venv/bin/activate"
 
-# Navigate to src and start UltraSinger
-cd src
+# Start UltraSinger from the current directory so relative paths work
 echo "Starting UltraSinger..."
-python UltraSinger.py
+python "$SCRIPT_DIR/src/UltraSinger.py" "$@"
