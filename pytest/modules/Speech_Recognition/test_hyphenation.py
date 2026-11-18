@@ -1,8 +1,12 @@
 """Tests for hyphenation.py"""
 
 import unittest
-from unittest.mock import patch
-from src.modules.Speech_Recognition.hyphenation import hyphenation, language_check
+from unittest.mock import MagicMock, patch
+
+import requests
+
+from src.modules.Speech_Recognition.hyphenation import hyphenation, hyphenate_each_word, language_check
+from src.modules.Speech_Recognition.TranscribedData import TranscribedData
 from hyphen import Hyphenator, dictools
 
 
@@ -35,6 +39,24 @@ class TestHypenation(unittest.TestCase):
         assert language_check("fr") == "fr_FR"
         assert language_check("de") == "de"
         assert language_check("none") == None
+
+    @patch('src.modules.Speech_Recognition.hyphenation.dictools')
+    @patch('src.modules.Speech_Recognition.hyphenation.requests.get')
+    @patch('src.modules.Speech_Recognition.hyphenation.Hyphenator')
+    def test_dictionary_in_subfolder_is_installed(self, mock_hyphenator, mock_get, mock_dictools):
+        """pyhyphen does not find the French dictionary, it has to be installed from its subfolder."""
+        mock_dictools.list_installed.return_value = ['fr_FR']
+        mock_dictools.DEFAULT_REPOSITORY = "https://repo/"
+        hyphenator = MagicMock()
+        hyphenator.syllables.return_value = ["par", "fait"]
+        mock_hyphenator.side_effect = [requests.HTTPError(), hyphenator]
+
+        result = hyphenate_each_word("fr", [TranscribedData(word="parfait ")])
+
+        mock_get.assert_called_once_with("https://repo/fr_FR/dictionaries/hyph_fr.dic", timeout=30)
+        mock_dictools.Dictionaries.return_value.add.assert_called_once_with(
+            "fr_FR", mock_get.return_value.content, ["fr_FR"], "https://repo/fr_FR/dictionaries/hyph_fr.dic")
+        assert result == [["par", "fait "]]
 
 
 if __name__ == "__main__":
