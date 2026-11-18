@@ -7,3 +7,5 @@ class MidiSegment:
   start: float
   end: float
   word: str
+  is_phrase_end: bool = False
+  is_line_end: bool = False

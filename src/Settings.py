@@ -35,7 +35,8 @@ class Settings:
     language = None
     format_version = FormatVersion.V1_2_0
 
-    # Demucs
+    # Separation
+    separator = None  # demucs|bs_roformer, None: bs_roformer with a gpu, demucs on a cpu
     demucs_model = DemucsModel.HTDEMUCS  # htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q|SIG
 
     # Whisper
@@ -46,6 +47,10 @@ class Settings:
     whisper_batch_size = 16   # reduce if low on GPU mem
     whisper_compute_type = None   # change to "int8" if low on GPU mem (may reduce accuracy)
     keep_numbers = False
+
+    # Lyrics
+    lyrics_file_path = None  # Text file with the lyrics of the song
+    search_lyrics = True  # Search the lyrics on LRCLIB if no lyrics file is given
 
     # Device
     pytorch_device = 'cpu'  # cpu|cuda

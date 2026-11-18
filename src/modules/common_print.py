@@ -29,8 +29,9 @@ def print_help() -> None:
 
 
     [separation]
-    # Default is htdemucs
-    --demucs              Model name htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q >> ((default) is htdemucs)
+    # Default is bs_roformer with a gpu and demucs on a cpu
+    --separator           demucs|bs_roformer >> BS-RoFormer separates the vocals cleaner, but needs a gpu to be fast
+    --demucs              Demucs model name htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q >> ((default) is htdemucs)
 
     [transcription]
     # Default is whisper
@@ -41,6 +42,8 @@ def print_help() -> None:
     --whisper_batch_size    Reduce if low on GPU mem >> ((default) is 16)
     --whisper_compute_type  Change to "int8" if low on GPU mem (may reduce accuracy) >> ((default) is "float16" for cuda devices, "int8" for cpu)
     --keep_numbers          Numbers will be transcribed as numerics instead of as words >> True|False >> ((default) is False)
+    --lyrics                Text file with the lyrics of the song. They replace the transcribed text
+    --disable_lyrics_search Do not search the lyrics of the song online >> ((default) is False)
     
     [pitcher]
     # Default is crepe

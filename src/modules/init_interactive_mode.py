@@ -1,7 +1,7 @@
 from rich.console import Console  
 from rich.table import Table
 from Settings import Settings  
-from modules.Audio.separation import DemucsModel
+from modules.Audio.separation import DemucsModel, Separator
 from modules.Speech_Recognition.Whisper import WhisperModel
 
 import os  
@@ -171,7 +171,9 @@ def init_settings_interactive(settings: Settings) -> Settings:
     get_input_file(console, settings, ULTRASINGER_HEAD)
     get_output_folder(console, settings, ULTRASINGER_HEAD)  
     settings.whisper_model = select_model(console, ULTRASINGER_HEAD, WhisperModel, "Whisper", WhisperModel.LARGE_V2)  
-    settings.demucs_model = select_model(console, ULTRASINGER_HEAD, DemucsModel, "Demucs", DemucsModel.HTDEMUCS)  
+    settings.separator = select_model(console, ULTRASINGER_HEAD, Separator, "Separation", Separator.BS_ROFORMER)
+    if settings.separator == Separator.DEMUCS:
+        settings.demucs_model = select_model(console, ULTRASINGER_HEAD, DemucsModel, "Demucs", DemucsModel.HTDEMUCS)
   
     configure_additional_options(console, settings, ULTRASINGER_HEAD)  
   

@@ -15,6 +15,15 @@ from modules.Ultrastar.ultrastar_score_calculator import Score
 from modules.Midi.MidiSegment import MidiSegment
 
 
+# A pause in the singing of at least this length (seconds) always ends the line
+LINE_PAUSE = 0.6
+# A punctuation mark in the lyrics counts like this much additional pause (seconds)
+PHRASE_END_PAUSE = 0.3
+# Lines with more characters or a longer duration (seconds) are split at their longest pause
+MAX_LINE_LENGTH = 50
+MAX_LINE_DURATION = 8
+
+
 def get_multiplier(real_bpm: float) -> int:
     """Calculates the multiplier for the BPM"""
 
@@ -47,7 +56,7 @@ def create_ultrastar_txt(
     ultrastar_bpm = real_bpm_to_ultrastar_bpm(real_bpm)
     multiplication = get_multiplier(ultrastar_bpm)
     ultrastar_bpm = ultrastar_bpm * get_multiplier(ultrastar_bpm)
-    silence_split_duration = calculate_silent_beat_length(midi_segments)
+    line_breaks = find_line_breaks(midi_segments)
 
     with open(ultrastar_file_output, "w", encoding=FILE_ENCODING) as file:
         gap = midi_segments[0].start
@@ -93,26 +102,20 @@ def create_ultrastar_txt(
 
         # Write the singing part
         previous_end_beat = 0
-        separated_word_silence = []  # This is a workaround for separated words that get his ends to far away
 
         for i, midi_segment in enumerate(midi_segments):
             start_time = (midi_segment.start - gap) * multiplication
-            end_time = (
-                               midi_segment.end - midi_segment.start
-                       ) * multiplication
+            end_time = (midi_segment.end - gap) * multiplication
             start_beat = round(second_to_beat(start_time, real_bpm))
-            # A note needs at least one beat; very short notes would otherwise round to 0
-            duration = max(1, round(second_to_beat(end_time, real_bpm)))
+            end_beat = round(second_to_beat(end_time, real_bpm))
 
-            # Fix the round issue, so the beats don’t overlap
+            # Notes must not overlap and need at least one beat. Start and end are both
+            # rounded from the real time, so a note that has to give way does not push all
+            # the following notes back (rounding the length instead adds up to seconds).
             start_beat = max(start_beat, previous_end_beat)
-            previous_end_beat = start_beat + duration
-
-            # Calculate the silence between the words
-            if i < len(midi_segments) - 1:
-                silence = (midi_segments[i + 1].start - midi_segment.end)
-            else:
-                silence = 0
+            end_beat = max(end_beat, start_beat + 1)
+            duration = end_beat - start_beat
+            previous_end_beat = end_beat
 
             # : 10 10 10 w
             # ':'   start midi part
@@ -128,54 +131,63 @@ def create_ultrastar_txt(
 
             file.write(line)
 
-            # detect silence between words
-            if not midi_segment.word.endswith(" "):
-                separated_word_silence.append(silence)
-                continue
-
-            if i != len(midi_segments) - 1 and silence_split_duration != 0 and silence > silence_split_duration or any(
-                    s > silence_split_duration for s in separated_word_silence):
+            if i in line_breaks:
                 # - 10
                 # '-' end of current sing part
                 # 'n1' show next at time in real beat
-                show_next = (
-                        second_to_beat(midi_segment.end - gap, real_bpm)
-                        * multiplication
-                )
-                linebreak = f"{UltrastarTxtTag.LINEBREAK.value} " \
-                            f"{str(round(show_next))}\n"
-                file.write(linebreak)
-            separated_word_silence = []
+                file.write(f"{UltrastarTxtTag.LINEBREAK.value} {previous_end_beat}\n")
         file.write(f"{UltrastarTxtTag.FILE_END.value}")
 
 
-def deviation(silence_parts):
-    """Calculates the deviation of the silence parts"""
+def find_line_breaks(midi_segments: list[MidiSegment]) -> set[int]:
+    """Find the notes after which a line of the lyrics ends.
 
-    if len(silence_parts) < 5:
-        return 0
+    A line ends where a line of the known lyrics ends and at every longer pause in the
+    singing. Lines that are still too long to be read comfortably are split further at
+    their longest pause. The end of a phrase in the lyrics (punctuation) is preferred
+    over other places.
 
-    # Remove the longest part so the deviation is not that high
-    sorted_parts = sorted(silence_parts)
-    filtered_parts = [part for part in sorted_parts if part < sorted_parts[-1]]
+    Returns the indices of the last note of every line, except the last line.
+    """
+    # Lines can only end after a word; the pause is the time until the next note
+    pauses = {
+        i: midi_segments[i + 1].start - segment.end + (PHRASE_END_PAUSE if segment.is_phrase_end else 0)
+        for i, segment in enumerate(midi_segments[:-1])
+        if segment.word.endswith(" ")
+    }
 
-    sum_parts = sum(filtered_parts)
-    if sum_parts == 0:
-        return 0
+    line_breaks = {i for i, pause in pauses.items() if pause >= LINE_PAUSE or midi_segments[i].is_line_end}
 
-    mean = sum_parts / len(filtered_parts)
-    return mean
+    line_start = 0
+    for line_end in sorted(line_breaks) + [len(midi_segments) - 1]:
+        line_breaks |= __split_long_line(midi_segments, pauses, line_start, line_end)
+        line_start = line_end + 1
+    return line_breaks
 
 
-def calculate_silent_beat_length(midi_segments: list[MidiSegment]):
-    print(f"{ULTRASINGER_HEAD} Calculating silence parts for linebreaks.")
+def __split_long_line(midi_segments: list[MidiSegment], pauses: dict[int, float], first: int, last: int) -> set[int]:
+    """Split the line from note first to note last until every part is short enough"""
+    candidates = [i for i in pauses if first <= i < last]
+    is_short = (__text_length(midi_segments, first, last) <= MAX_LINE_LENGTH
+                and midi_segments[last].end - midi_segments[first].start <= MAX_LINE_DURATION)
+    if not candidates or is_short:
+        return set()
 
-    silent_parts = []
-    for i, data in enumerate(midi_segments):
-        if i < len(midi_segments) - 1:
-            silent_parts.append(midi_segments[i + 1].start - data.end)
+    # Split at the longest pause; of several pauses of about that length take the most central one
+    longest_pause = max(pauses[i] for i in candidates)
+    candidates = [i for i in candidates if pauses[i] >= longest_pause / 2]
+    split = min(candidates, key=lambda i: abs(
+        __text_length(midi_segments, first, i) - __text_length(midi_segments, i + 1, last)))
 
-    return deviation(silent_parts)
+    return ({split}
+            | __split_long_line(midi_segments, pauses, first, split)
+            | __split_long_line(midi_segments, pauses, split + 1, last))
+
+
+def __text_length(midi_segments: list[MidiSegment], first: int, last: int) -> int:
+    """Number of characters of the lyrics from note first to note last"""
+    text = "".join(segment.word for segment in midi_segments[first:last + 1])
+    return len(text.replace("~", "").strip())
 
 
 def create_repitched_txt_from_ultrastar_data(

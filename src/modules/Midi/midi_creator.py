@@ -10,7 +10,6 @@ import pretty_midi
 import unidecode
 
 from modules.Midi.MidiSegment import MidiSegment
-from modules.Speech_Recognition.TranscribedData import TranscribedData
 from modules.console_colors import (
     ULTRASINGER_HEAD, blue_highlighted,
 )
@@ -151,32 +150,6 @@ def create_midi_note_from_pitched_data(start_time: float, end_time: float, pitch
         note = quantize_note_to_key(note, allowed_notes)
 
     return MidiSegment(note, start_time, end_time, word)
-
-
-def create_midi_segments_from_transcribed_data(transcribed_data: list[TranscribedData], pitched_data: PitchedData,
-                                                allowed_notes: set[str] = None) -> list[MidiSegment]:
-    """Create MIDI segments from transcribed data
-
-    Args:
-        transcribed_data: List of transcribed data segments
-        pitched_data: Pitched data containing frequencies and confidence
-        allowed_notes: Optional set of allowed note names for key quantization
-
-    Returns:
-        List of MidiSegments
-    """
-    start_times = []
-    end_times = []
-    words = []
-
-    if transcribed_data:
-        for i, midi_segment in enumerate(transcribed_data):
-            start_times.append(midi_segment.start)
-            end_times.append(midi_segment.end)
-            words.append(midi_segment.word)
-        midi_segments = create_midi_notes_from_pitched_data(start_times, end_times, words,
-                                                            pitched_data, allowed_notes)
-        return midi_segments
 
 
 def create_repitched_midi_segments_from_ultrastar_txt(pitched_data: PitchedData, ultrastar_txt: UltrastarTxtValue) -> list[MidiSegment]:

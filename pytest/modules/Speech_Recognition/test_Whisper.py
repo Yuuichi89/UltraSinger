@@ -4,6 +4,44 @@ import unittest
 from src.modules.Speech_Recognition.TranscribedData import TranscribedData
 from src.modules.Speech_Recognition.Whisper import convert_to_transcribed_data, number_to_words
 
+
+class CharTimingTest(unittest.TestCase):
+    def test_word_timing_comes_from_its_letters(self):
+        # Arrange: the comma was aligned to the pause after the word
+        result_aligned = {
+            "segments": [
+                {
+                    "words": [
+                        {"word": "Hi,", "start": 1.0, "end": 3.0, "score": 0.9},
+                        {"word": "you", "start": 3.0, "end": 4.0, "score": 0.8},
+                        {"word": '",'},
+                    ],
+                    "chars": [
+                        {"char": "H", "start": 1.0, "end": 1.2},
+                        {"char": "i", "start": 1.2, "end": 1.5},
+                        {"char": ",", "start": 1.5, "end": 3.0},
+                        {"char": " "},
+                        {"char": "y", "start": 3.0, "end": 3.2},
+                        {"char": "o", "start": 3.2, "end": 3.5},
+                        {"char": "u", "start": 3.5, "end": 4.0},
+                        {"char": " "},
+                        {"char": '"'},
+                        {"char": ","},
+                    ],
+                },
+            ]
+        }
+
+        # Act
+        transcribed_data = convert_to_transcribed_data(result_aligned)
+
+        # Assert
+        self.assertEqual([d.word for d in transcribed_data], ["Hi, ", "you "])
+        self.assertEqual([(d.start, d.end) for d in transcribed_data], [(1.0, 1.5), (3.0, 4.0)])
+        self.assertEqual(transcribed_data[0].char_starts, [1.0, 1.2])
+        self.assertEqual(transcribed_data[1].char_starts, [3.0, 3.2, 3.5])
+
+
 class ConvertToTranscribedDataTest(unittest.TestCase):
     def test_convert_to_transcribed_data(self):
         # Arrange

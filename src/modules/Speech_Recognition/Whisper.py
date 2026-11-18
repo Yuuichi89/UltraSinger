@@ -25,6 +25,7 @@ import whisperx
 from enum import Enum
 from torch.cuda import OutOfMemoryError
 
+from modules.Lyrics.lyrics_correction import correct_transcription, parse_lyrics, realign_to_synced_lyrics
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, red_highlighted
 from modules.Speech_Recognition.TranscribedData import TranscribedData, from_whisper
@@ -39,6 +40,18 @@ re_split_preserve_space = re.compile(r'(\d+|\W+|\w+)')
 
 
 MEMORY_ERROR_MESSAGE = f"{ULTRASINGER_HEAD} {blue_highlighted('whisper')} ran out of GPU memory; reduce --whisper_batch_size or force usage of cpu with --force_cpu"
+
+# whisperx aligns these languages with small "base" wav2vec2 models by default. They are
+# trained on speech and emit next to nothing on sung, sustained vowels, which smears the
+# words over the wrong notes. The large XLSR models hear singing far more reliably.
+DEFAULT_ALIGN_MODELS = {
+    "de": "jonatasgrosman/wav2vec2-large-xlsr-53-german",
+    "en": "WAV2VEC2_ASR_LARGE_LV60K_960H",
+    "es": "jonatasgrosman/wav2vec2-large-xlsr-53-spanish",
+    "fr": "jonatasgrosman/wav2vec2-large-xlsr-53-french",
+    "it": "jonatasgrosman/wav2vec2-large-xlsr-53-italian",
+}
+
 
 class WhisperModel(Enum):
     """Whisper model"""
@@ -97,8 +110,13 @@ def transcribe_with_whisper(
     compute_type: str = None,
     language: str = None,
     keep_numbers: bool = False,
+    lyrics: list[str] = None,
 ) -> TranscriptionResult:
-    """Transcribe with whisper"""
+    """Transcribe with whisper
+
+    lyrics: Known lyrics of the song, if there are any. The first ones that fit what was
+            heard replace the transcribed text.
+    """
     # Info: Regardless of the audio sampling rate used in the original audio file, whisper resample the audio signal to 16kHz (via ffmpeg). So the standard input from (44.1 or 48 kHz) should work.
     print(
         f"{ULTRASINGER_HEAD} Loading {blue_highlighted('whisper')} with model {blue_highlighted(model.value)} and {red_highlighted(device)} as worker"
@@ -130,6 +148,10 @@ def transcribe_with_whisper(
             language = detected_language
 
         # load alignment model and metadata
+        if alignment_model is None:
+            alignment_model = DEFAULT_ALIGN_MODELS.get(language)
+            if alignment_model is not None:
+                print(f"{ULTRASINGER_HEAD} using alignment model {blue_highlighted(alignment_model)}")
         try:
             model_a, metadata = whisperx.load_align_model(
                 language_code=language, device=device, model_name=alignment_model
@@ -143,22 +165,38 @@ def transcribe_with_whisper(
             )
             raise ve
 
+        segments = result["segments"]
+
         #Addition for numbers to words (Using previous code from louispan in PR#135)
-        if keep_numbers == False: 
-            for obj in result["segments"]:
-                obj["text"] = number_to_words(obj["text"],language)
+        convert_numbers = None
+        if keep_numbers == False:
+            convert_numbers = lambda text: number_to_words(text, language)
+            for obj in segments:
+                obj["text"] = convert_numbers(obj["text"])
+
+        known_lyrics, corrected = None, None
+        for lyrics_text in lyrics or []:
+            known_lyrics = parse_lyrics(lyrics_text, convert_numbers)
+            corrected = correct_transcription(segments, known_lyrics)
+            if corrected is not None:
+                segments = corrected.segments
+                break
 
         # align whisper output
-        result_aligned = whisperx.align(
-            result["segments"],
-            model_a,
-            metadata,
-            audio,
-            device,
-            return_char_alignments=False,
-        )
+        def align(segments_to_align: list[dict]) -> list[TranscribedData]:
+            result_aligned = whisperx.align(
+                segments_to_align,
+                model_a,
+                metadata,
+                audio,
+                device,
+                return_char_alignments=True,
+            )
+            return convert_to_transcribed_data(result_aligned)
 
-        transcribed_data = convert_to_transcribed_data(result_aligned)
+        transcribed_data = align(segments)
+        if corrected is not None:
+            transcribed_data = realign_to_synced_lyrics(transcribed_data, corrected, known_lyrics, align)
 
         return TranscriptionResult(transcribed_data, detected_language)
     except ValueError as value_error:
@@ -196,13 +234,52 @@ def transcribe_with_whisper(
         torch.load = _original_torch_load
 
 
+def __words_from_chars(chars: list[dict]) -> list[list[dict]]:
+    """Group the aligned characters of a segment into words (split at spaces)"""
+    words = []
+    current = []
+    for char in chars:
+        if char.get("char") == " ":
+            if current:
+                words.append(current)
+            current = []
+        else:
+            current.append(char)
+    if current:
+        words.append(current)
+    return words
+
+
+def __apply_char_timings(vtd: TranscribedData, word_chars: list[dict]) -> None:
+    """Take the word timing from its letters and remember when each letter starts.
+
+    Punctuation is not part of the alignment model's alphabet. whisperx aligns it as a
+    wildcard that soaks up whatever comes after the word (silence, even the beginning of
+    the next word), so only the letters define where a word starts and ends.
+    """
+    letters = [c for c in word_chars if c["char"].isalnum()]
+    timed = [c for c in letters if "start" in c and "end" in c]
+    if not timed:
+        return
+    vtd.start = timed[0]["start"]
+    vtd.end = max(timed[-1]["end"], vtd.start)
+    vtd.char_starts = [c.get("start") for c in letters]
+
+
 def convert_to_transcribed_data(result_aligned):
     transcribed_data = []
     for segment in result_aligned["segments"]:
-        for obj in segment["words"]:
+        chars_per_word = __words_from_chars(segment.get("chars") or [])
+        has_char_timings = len(chars_per_word) == len(segment["words"])
+        for word_index, obj in enumerate(segment["words"]):
+            if not any(char.isalnum() for char in obj["word"]):
+                # Punctuation that whisperx cut off a word at the end of a sentence
+                continue
             vtd = from_whisper(obj)  # create custom Word object
+            if has_char_timings and "start" in obj and "end" in obj:
+                __apply_char_timings(vtd, chars_per_word[word_index])
             vtd.word = vtd.word + " "  # add space to end of word
-            if len(obj) < 4:
+            if "start" not in obj or "end" not in obj:
                 #Addition for numbers to words (Using previous code from louispan in PR#135)
                 if len(transcribed_data) == 0: # if the first word doesn't have any timing data
                     vtd.start = 0.0

@@ -106,8 +106,9 @@ _Not all options working now!_
     default  Creates all
 
     [separation]
-    # Default is htdemucs
-    --demucs              Model name htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q >> ((default) is htdemucs)
+    # Default is bs_roformer with a gpu and demucs on a cpu
+    --separator           demucs|bs_roformer >> BS-RoFormer separates the vocals cleaner, but needs a gpu to be fast
+    --demucs              Demucs model name htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q >> ((default) is htdemucs)
 
     [transcription]
     # Default is whisper
@@ -118,6 +119,8 @@ _Not all options working now!_
     --whisper_batch_size    Reduce if low on GPU mem >> ((default) is 16)
     --whisper_compute_type  Change to "int8" if low on GPU mem (may reduce accuracy) >> ((default) is "float16" for cuda devices, "int8" for cpu)
     --keep_numbers          Numbers will be transcribed as numerics instead of as words
+    --lyrics                Text file with the lyrics of the song. They replace the transcribed text
+    --disable_lyrics_search Do not search the lyrics of the song online >> ((default) is False)
 
     [extra]
     --disable_hyphenation   Disable word hyphenation. Hyphenation is enabled by default.
@@ -201,6 +204,22 @@ Example for romanian:
 -i XYZ --whisper_align_model "gigant/romanian-wav2vec2"
 ```
 
+#### 📜 Lyrics
+
+Transcribing sung words is error-prone. If the lyrics of a song are known, UltraSinger uses them
+instead: the transcription then only tells when which part of the lyrics is sung.
+
+By default the lyrics are searched on [LRCLIB](https://lrclib.net) by artist and title. They are
+only used if they fit what was heard, so a wrong search result does no harm.
+You can also provide the lyrics as a text file (one line of the lyrics per line):
+```commandline
+-i XYZ --lyrics "lyrics.txt"
+```
+To use the transcription only:
+```commandline
+-i XYZ --disable_lyrics_search
+```
+
 #### ✍️ Hyphenation
 
 Is on by default. Can also be deactivated if hyphenation does not produce
@@ -225,6 +244,15 @@ you have the option to disable this function; in which case the original audio f
 
 ```commandline
 -i XYZ --disable_separation
+```
+
+With a GPU the vocals are separated with `BS-RoFormer`, which leaves less of the instruments in the
+vocals than `Demucs` does, so the lyrics are understood better. Without a GPU it would take very long,
+so `Demucs` is used there. You can choose the separator yourself:
+
+```commandline
+-i XYZ --separator demucs
+-i XYZ --separator bs_roformer
 ```
 
 ### 🎵 Key Quantization

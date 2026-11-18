@@ -2,11 +2,12 @@
 
 import copy
 import getopt
+import hashlib
 import os
 import sys
 import Levenshtein
-import librosa
 
+import librosa
 from packaging import version
 
 from modules import os_helper
@@ -18,14 +19,16 @@ from modules.Audio.vocal_chunks import (
     create_audio_chunks_from_ultrastar_data,
 )
 from modules.Audio.key_detector import detect_key_from_audio, get_allowed_notes_for_key
-from modules.Audio.silence_processing import remove_silence_from_transcription_data, mute_no_singing_parts
-from modules.Audio.separation import DemucsModel
+from modules.Audio.silence_processing import mute_no_singing_parts
+from modules.Audio.separation import DemucsModel, Separator
 from modules.Audio.convert_audio import convert_audio_to_mono_wav, convert_audio_format
 from modules.Audio.youtube import (
     download_from_youtube,
 )
 from modules.Audio.bpm import get_bpm_from_file
 
+from modules.Lyrics.lyrics_client import search_lyrics
+from modules.Lyrics.lyrics_correction import LINE_END_MARK, is_phrase_end
 from modules.console_colors import (
     ULTRASINGER_HEAD,
     blue_highlighted,
@@ -36,12 +39,10 @@ from modules.console_colors import (
     bright_green_highlighted,
 )
 from modules.Midi.midi_creator import (
-    create_midi_segments_from_transcribed_data,
     create_repitched_midi_segments_from_ultrastar_txt,
     create_midi_file,
 )
-from modules.Midi.MidiSegment import MidiSegment
-from modules.Midi.note_length_calculator import get_thirtytwo_note_second, get_sixteenth_note_second
+from modules.Midi.note_splitter import create_notes_from_syllables
 from modules.Pitcher.pitcher import (
     get_pitch_with_file,
 )
@@ -81,6 +82,33 @@ from Settings import Settings
 settings = Settings()
 
 
+
+def get_syllable_starts(data: TranscribedData, syllables: list[str]) -> list[float] | None:
+    """Start time of every syllable of a word, taken from the alignment of its letters.
+
+    Returns None if the timing of the letters is not known or does not fit the syllables.
+    """
+    if not data.char_starts:
+        return None
+
+    letters_per_syllable = [sum(char.isalnum() for char in syllable) for syllable in syllables]
+    if 0 in letters_per_syllable or sum(letters_per_syllable) != len(data.char_starts):
+        return None
+
+    starts = []
+    position = 0
+    for letters in letters_per_syllable:
+        starts.append(data.char_starts[position])
+        position += letters
+    starts[0] = data.start
+
+    if None in starts or starts[-1] >= data.end:
+        return None
+    if any(following <= start for start, following in zip(starts, starts[1:])):
+        return None
+    return starts
+
+
 def add_hyphen_to_data(
         transcribed_data: list[TranscribedData], hyphen_words: list[list[str]]
 ):
@@ -91,24 +119,24 @@ def add_hyphen_to_data(
         if not hyphen_words[i]:
             new_data.append(data)
         else:
-            chunk_duration = data.end - data.start
-            chunk_duration = chunk_duration / (len(hyphen_words[i]))
+            syllables = hyphen_words[i]
+            starts = get_syllable_starts(data, syllables)
+            if starts is None:
+                # Timing of the syllables is unknown: give every syllable the same share of the word
+                chunk_duration = (data.end - data.start) / len(syllables)
+                starts = [data.start + chunk_duration * j for j in range(len(syllables))]
 
-            next_start = data.start
-            for j in enumerate(hyphen_words[i]):
-                hyphenated_word_index = j[0]
+            for j, syllable in enumerate(syllables):
+                is_last = j == len(syllables) - 1
                 dup = copy.copy(data)
-                dup.start = next_start
-                next_start = data.end - chunk_duration * (
-                        len(hyphen_words[i]) - 1 - hyphenated_word_index
-                )
-                dup.end = next_start
-                dup.word = hyphen_words[i][hyphenated_word_index]
+                dup.start = starts[j]
+                dup.end = data.end if is_last else starts[j + 1]
+                dup.word = syllable
                 dup.is_hyphen = True
-                if hyphenated_word_index == len(hyphen_words[i]) - 1:
-                    dup.is_word_end = True
-                else:
-                    dup.is_word_end = False
+                dup.is_word_end = is_last
+                dup.is_phrase_end = data.is_phrase_end and is_last
+                dup.is_line_end = data.is_line_end and is_last
+                dup.char_starts = None
                 new_data.append(dup)
 
     return new_data
@@ -137,6 +165,10 @@ def remove_unecessary_punctuations(transcribed_data: list[TranscribedData]) -> N
     """Remove unecessary punctuations from transcribed data"""
     punctuation = ".,"
     for i, data in enumerate(transcribed_data):
+        # The punctuation is not shown, but it tells where the lines of the lyrics can end
+        data.is_line_end = LINE_END_MARK in data.word
+        data.word = data.word.replace(LINE_END_MARK, "")
+        data.is_phrase_end = data.is_line_end or is_phrase_end(data.word)
         data.word = data.word.translate({ord(i): None for i in punctuation})
 
 
@@ -159,6 +191,10 @@ def run() -> tuple[str, Score, Score]:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Hyphenation will not be applied')}")
     if settings.quantize_to_key:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Notes will be quantized to the detected musical key')}")
+    if settings.lyrics_file_path is not None:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Lyrics will be taken from the lyrics file')}")
+    elif not settings.search_lyrics:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Lyrics will not be searched online')}")
 
     process_data = InitProcessData()
 
@@ -185,11 +221,6 @@ def run() -> tuple[str, Score, Score]:
     if not settings.ignore_audio:
         TranscribeAudio(process_data)
 
-    # Split syllables into segments
-    if not settings.ignore_audio:
-        process_data.transcribed_data = split_syllables_into_segments(process_data.transcribed_data,
-                                                                  process_data.media_info.bpm)
-
     # Create audio chunks
     if settings.create_audio_chunks:
         create_audio_chunks(process_data)
@@ -197,14 +228,13 @@ def run() -> tuple[str, Score, Score]:
     # Pitch audio
     process_data.pitched_data = pitch_audio(process_data.process_data_paths)
 
-    # Allowed keys for quantization
-    allowed_notes_for_key = None
-    if settings.quantize_to_key and not settings.ignore_audio:
-        allowed_notes_for_key = get_allowed_notes_for_key(detected_key, detected_mode)
-
     # Create Midi_Segments
     if not settings.ignore_audio:
-        process_data.midi_segments = create_midi_segments_from_transcribed_data(
+        allowed_notes_for_key = None
+        if settings.quantize_to_key:
+            allowed_notes_for_key = get_allowed_notes_for_key(detected_key, detected_mode)
+
+        process_data.midi_segments, process_data.transcribed_data = create_notes_from_syllables(
             process_data.transcribed_data,
             process_data.pitched_data,
             allowed_notes_for_key
@@ -212,12 +242,6 @@ def run() -> tuple[str, Score, Score]:
     else:
         process_data.midi_segments = create_repitched_midi_segments_from_ultrastar_txt(process_data.pitched_data,
                                                                                        process_data.parsed_file)
-
-    # Merge syllable segments
-    if not settings.ignore_audio:
-        process_data.midi_segments, process_data.transcribed_data = merge_syllable_segments(process_data.midi_segments,
-                                                                                        process_data.transcribed_data,
-                                                                                        process_data.media_info.bpm)
 
     # Create plot
     if settings.create_plot:
@@ -243,205 +267,6 @@ def run() -> tuple[str, Score, Score]:
     # Print Support
     print_support()
     return ultrastar_file_output, simple_score, accurate_score
-
-
-def split_syllables_into_segments(
-        transcribed_data: list[TranscribedData],
-        real_bpm: float) -> list[TranscribedData]:
-    """Split every syllable into sub-segments
-
-    This splits long syllables (including hyphenated ones) into smaller segments
-    to allow detect for pitch changes within a syllable (e.g., singing a scale).
-    """
-    syllable_segment_size = get_sixteenth_note_second(real_bpm)
-    thirtytwo_note = get_thirtytwo_note_second(real_bpm)
-
-    segment_size_decimal_points = len(str(syllable_segment_size).split(".")[1])
-    new_data = []
-
-    for i, data in enumerate(transcribed_data):
-        duration = data.end - data.start
-
-        # If duration is less than or equal to a 16th note, don't split
-        if duration <= syllable_segment_size:
-            new_data.append(data)
-            continue
-
-        has_space = str(data.word).endswith(" ")
-        first_segment = copy.deepcopy(data)
-        filler_words_start = data.start + syllable_segment_size
-        remainder = data.end - filler_words_start
-        first_segment.end = filler_words_start
-        if has_space:
-            first_segment.word = first_segment.word[:-1]
-
-        first_segment.is_word_end = False
-        new_data.append(first_segment)
-
-        full_segments, partial_segment = divmod(remainder, syllable_segment_size)
-
-        if full_segments >= 1:
-            first_segment.is_hyphen = True
-            for i in range(int(full_segments)):
-                segment = TranscribedData()
-                segment.word = "~"
-                segment.start = filler_words_start + round(
-                    i * syllable_segment_size, segment_size_decimal_points
-                )
-                segment.end = segment.start + syllable_segment_size
-                segment.is_hyphen = True
-                segment.is_word_end = False
-                new_data.append(segment)
-
-        # Only add a partial_segment if it's at least as long as a 32nd note
-        # Otherwise add it to the last note
-        if partial_segment >= thirtytwo_note:
-            first_segment.is_hyphen = True
-            segment = TranscribedData()
-            segment.word = "~"
-            segment.start = filler_words_start + round(
-                full_segments * syllable_segment_size, segment_size_decimal_points
-            )
-            segment.end = segment.start + partial_segment
-            segment.is_hyphen = True
-            segment.is_word_end = False
-            new_data.append(segment)
-        elif full_segments >= 1 or len(new_data) > 0:
-            # Add remaining time to the last note
-            new_data[-1].end += partial_segment
-
-        if has_space:
-            new_data[-1].word += " "
-            new_data[-1].is_word_end = True
-    return new_data
-
-
-def merge_syllable_segments(midi_segments: list[MidiSegment],
-                            transcribed_data: list[TranscribedData],
-                            real_bpm: float) -> tuple[list[MidiSegment], list[TranscribedData]]:
-    """Merge sub-segments of a syllable where the pitch is the same
-
-    This function handles three cases:
-    1. Merge consecutive ~ segments with the SAME pitch (same note held)
-    2. Detect and merge SLIDES: short ~ segments with ±1-2 semitone jumps between syllables
-    3. Merge ANY consecutive segments (including regular syllables) with the SAME pitch into one word
-    """
-
-    sixteenth_note = get_sixteenth_note_second(real_bpm)
-    # Slides are typically very short (1-2 16th notes)
-    max_slide_duration = sixteenth_note * 2
-
-    new_data = []
-    new_midi_notes = []
-
-    previous_data = None
-
-    for i, data in enumerate(transcribed_data):
-        # Check if previous element exists
-        is_same_note = i > 0 and midi_segments[i].note == midi_segments[i - 1].note
-        has_breath_pause = False
-
-        if previous_data is not None:
-            has_breath_pause = (data.start - previous_data.end) > sixteenth_note
-
-        # Check if current word is a ~ segment (continuation marker)
-        current_word_stripped = str(data.word).strip()
-        is_tilde_segment = current_word_stripped == "~"
-
-        # Slide detection: Detect short ~ segments with small pitch jumps
-        is_potential_slide = False
-        if i > 0 and is_tilde_segment:
-            duration = data.end - data.start
-
-            # Calculate pitch jump in semitones
-            try:
-                prev_midi = librosa.note_to_midi(midi_segments[i - 1].note)
-                curr_midi = librosa.note_to_midi(midi_segments[i].note)
-                semitone_diff = abs(curr_midi - prev_midi)
-
-                # Slide: Short duration AND small pitch jump (1-2 semitones)
-                is_potential_slide = (duration <= max_slide_duration and
-                                     semitone_diff <= 2 and
-                                     semitone_diff > 0)
-            except:
-                # Ignore slide detection on error
-                pass
-
-        # Check if current segment should be merged with previous due to same pitch
-        should_merge_same_pitch = False
-        if (i > 0 and
-            previous_data is not None and
-            not is_tilde_segment and  # Not a ~ segment
-            is_same_note and
-            not has_breath_pause and
-            not previous_data.is_word_end):  # Don't merge across word boundaries
-            should_merge_same_pitch = True
-
-        should_merge_tilde = (is_tilde_segment and
-                             previous_data is not None and
-                             (is_same_note or is_potential_slide) and
-                             not has_breath_pause)
-
-        if should_merge_tilde:
-            # max(): word timings can overlap, and merging must never shorten a note
-            new_data[-1].end = max(new_data[-1].end, data.end)
-            new_midi_notes[-1].end = max(new_midi_notes[-1].end, data.end)
-
-            # For slides: Keep the original note (not the transition note)
-            if is_potential_slide and not is_same_note:
-                new_midi_notes[-1].note = midi_segments[i - 1].note
-
-            # Take over space and word_end flag from current segment
-            # "~ " means end of word - add space to previous segment
-            if str(data.word).endswith(" "):
-                if not new_data[-1].word.endswith(" "):
-                    new_data[-1].word += " "
-                if not new_midi_notes[-1].word.endswith(" "):
-                    new_midi_notes[-1].word += " "
-                new_data[-1].is_word_end = True
-
-        elif should_merge_same_pitch:
-            # Merge regular syllable with previous syllable (same pitch)
-            new_data[-1].end = max(new_data[-1].end, data.end)
-            new_midi_notes[-1].end = max(new_midi_notes[-1].end, data.end)
-
-            # Check if current word has space at end before stripping
-            has_space = str(data.word).endswith(" ")
-
-            # Concatenate the words (remove trailing space from previous, add current word)
-            prev_word = new_data[-1].word.rstrip()
-            curr_word = data.word.rstrip()
-
-            # Remove ~ from BOTH previous and current word if present
-            if prev_word == "~":
-                prev_word = ""
-            if curr_word.startswith("~"):
-                curr_word = curr_word[1:]
-
-            # Concatenate
-            new_data[-1].word = prev_word + curr_word
-            new_midi_notes[-1].word = prev_word + curr_word
-
-            # Preserve space at end if current segment had it
-            if has_space:
-                new_data[-1].word += " "
-                new_midi_notes[-1].word += " "
-
-            if data.is_word_end:
-                new_data[-1].is_word_end = True
-                new_data[-1].is_hyphen = False
-            else:
-                # Keep hyphen status if either segment was hyphenated
-                new_data[-1].is_hyphen = new_data[-1].is_hyphen or data.is_hyphen
-
-        else:
-            # Add as new segment
-            new_data.append(data)
-            new_midi_notes.append(midi_segments[i])
-
-        previous_data = data
-
-    return new_midi_notes, new_data
 
 
 def create_audio_chunks(process_data):
@@ -497,9 +322,45 @@ def InitProcessData():
     return process_data
 
 
+def get_known_lyrics(process_data: ProcessData) -> list[str]:
+    """Get the lyrics of the song from the lyrics file, or else search them online.
+
+    Returns all lyrics that could belong to the song, the most likely ones first.
+    """
+    if settings.lyrics_file_path is not None:
+        with open(settings.lyrics_file_path, "r", encoding=FILE_ENCODING) as file:
+            return [file.read()]
+    if not settings.search_lyrics:
+        return []
+
+    # The song as the metadata search found it, and as the input file is named
+    songs = [(process_data.media_info.title, process_data.media_info.artist)]
+    if not settings.input_file_path.startswith("https:"):
+        file_name = os.path.splitext(os.path.basename(settings.input_file_path))[0]
+        artist, separator, title = file_name.partition(" - ")
+        if not separator:
+            artist, title = None, file_name
+        if (title, artist) not in songs:
+            songs.append((title, artist))
+
+    # At last by the title only, the artist is often written in another way
+    songs += [(title, None) for title, artist in songs if artist is not None and (title, None) not in songs]
+
+    duration = librosa.get_duration(path=process_data.process_data_paths.audio_output_file_path)
+    lyrics = []
+    for title, artist in songs:
+        found = search_lyrics(title, artist, duration)
+        if found is not None and found not in lyrics:
+            lyrics.append(found)
+    if not lyrics:
+        print(f"{ULTRASINGER_HEAD} No lyrics found online, using the transcription only")
+    return lyrics
+
+
 def TranscribeAudio(process_data):
     transcription_result = transcribe_audio(process_data.process_data_paths.cache_folder_path,
-                                            process_data.process_data_paths.processing_audio_path)
+                                            process_data.process_data_paths.processing_audio_path,
+                                            get_known_lyrics(process_data))
 
     if process_data.media_info.language is None:
         process_data.media_info.language = transcription_result.detected_language
@@ -514,10 +375,6 @@ def TranscribeAudio(process_data):
 
         if hyphen_words is not None:
             process_data.transcribed_data = add_hyphen_to_data(process_data.transcribed_data, hyphen_words)
-
-    process_data.transcribed_data = remove_silence_from_transcription_data(
-        process_data.process_data_paths.processing_audio_path, process_data.transcribed_data
-    )
 
 
 def CreateUltraStarTxt(process_data: ProcessData):
@@ -578,7 +435,8 @@ def CreateProcessAudio(process_data) -> str:
         settings.create_karaoke,
         settings.pytorch_device,
         settings.demucs_model,
-        settings.skip_cache_vocal_separation
+        settings.skip_cache_vocal_separation,
+        settings.separator
     )
     process_data.process_data_paths.vocals_audio_file_path = os.path.join(audio_separation_folder_path, "vocals.wav")
     process_data.process_data_paths.instrumental_audio_file_path = os.path.join(audio_separation_folder_path,
@@ -611,7 +469,8 @@ def CreateProcessAudio(process_data) -> str:
     return mute_output_path
 
 
-def transcribe_audio(cache_folder_path: str, processing_audio_path: str) -> TranscriptionResult:
+def transcribe_audio(cache_folder_path: str, processing_audio_path: str,
+                     lyrics: list[str] = None) -> TranscriptionResult:
     """Transcribe audio with AI"""
     transcription_result = None
     whisper_align_model_string = None
@@ -619,7 +478,8 @@ def transcribe_audio(cache_folder_path: str, processing_audio_path: str) -> Tran
         if not settings.whisper_align_model is None:
             whisper_align_model_string = settings.whisper_align_model.replace("/", "_")
         whisper_device = "cpu" if settings.force_whisper_cpu else settings.pytorch_device
-        transcription_config = f"{settings.transcriber}_{settings.whisper_model.value}_{whisper_device}_{whisper_align_model_string}_{settings.whisper_batch_size}_{settings.whisper_compute_type}_{settings.language}"
+        lyrics_hash = hashlib.md5("\n".join(lyrics).encode(FILE_ENCODING)).hexdigest()[:8] if lyrics else None
+        transcription_config = f"{settings.transcriber}_{settings.whisper_model.value}_{whisper_device}_{whisper_align_model_string}_{settings.whisper_batch_size}_{settings.whisper_compute_type}_{settings.language}_{lyrics_hash}"
         transcription_path = os.path.join(cache_folder_path, f"{transcription_config}.json")
         cached_transcription_available = check_file_exists(transcription_path)
         if settings.skip_cache_transcription or not cached_transcription_available:
@@ -632,6 +492,7 @@ def transcribe_audio(cache_folder_path: str, processing_audio_path: str) -> Tran
                 settings.whisper_compute_type,
                 settings.language,
                 settings.keep_numbers,
+                lyrics,
             )
             with open(transcription_path, "w", encoding=FILE_ENCODING) as file:
                 file.write(transcription_result.to_json())
@@ -746,6 +607,9 @@ def main(argv: list[str]) -> None:
 def check_requirements() -> None:
     if not settings.force_cpu:
         settings.pytorch_device = check_gpu_support()
+    if settings.separator is None:
+        # BS-RoFormer separates the vocals cleaner, but takes far too long without a gpu
+        settings.separator = Separator.BS_ROFORMER if settings.pytorch_device == "cuda" else Separator.DEMUCS
     print(f"{ULTRASINGER_HEAD} ----------------------")
 
     if not is_ffmpeg_available(settings.user_ffmpeg_path):
@@ -798,6 +662,10 @@ def init_settings(argv: list[str]) -> Settings:
             settings.keep_numbers = True
         elif opt == "--language":
             settings.language = arg
+        elif opt == "--lyrics":
+            settings.lyrics_file_path = arg
+        elif opt == "--disable_lyrics_search":
+            settings.search_lyrics = False
         elif opt == "--crepe":
             settings.crepe_model_capacity = arg
         elif opt == "--crepe_step_size":
@@ -842,7 +710,16 @@ def init_settings(argv: list[str]) -> Settings:
         elif opt == "--musescore_path":
             settings.musescore_path = arg
         #Addition of demucs model choice. Work seems to be needed to make sure syntax is same for models. Added error handling for unknown models
+        elif opt == "--separator":
+            try:
+                settings.separator = Separator(arg)
+            except ValueError as ve:
+                print(f"{ULTRASINGER_HEAD} {arg} is not a valid separator. Please use one of the following: {blue_highlighted(', '.join([s.value for s in Separator]))}")
+                sys.exit()
         elif opt == "--demucs":
+            # Choosing a demucs model means separating with demucs
+            if settings.separator is None:
+                settings.separator = Separator.DEMUCS
             try:
                 settings.demucs_model = DemucsModel(arg)
             except ValueError as ve:
@@ -876,12 +753,15 @@ def arg_options():
         "ofile=",
         "crepe=",
         "crepe_step_size=",
+        "separator=",
         "demucs=",
         "whisper=",
         "whisper_align_model=",
         "whisper_batch_size=",
         "whisper_compute_type=",
         "language=",
+        "lyrics=",
+        "disable_lyrics_search",
         "plot",
         "midi",
         "disable_hyphenation",
