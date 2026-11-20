@@ -2,7 +2,38 @@
 
 import unittest
 from src.modules.Speech_Recognition.TranscribedData import TranscribedData
-from src.modules.Speech_Recognition.Whisper import convert_to_transcribed_data, number_to_words
+from src.modules.Speech_Recognition.Whisper import convert_to_transcribed_data, number_to_words, remove_labels
+
+
+class FailedAlignmentTest(unittest.TestCase):
+    def test_words_begin_with_their_segment_if_they_could_not_be_aligned(self):
+        # The second segment was not understood: its words are crammed into its end without any confidence
+        result_aligned = {
+            "segments": [
+                {"words": [{"word": "¶", "start": 1.0, "end": 1.5, "score": 1.0},
+                           {"word": "fine", "start": 1.5, "end": 2.0, "score": 0.9}]},
+                {"words": [{"word": "¶", "start": 10.0, "end": 19.0, "score": 1.0},
+                           {"word": "la", "start": 19.0, "end": 19.1, "score": 0.0},
+                           {"word": "la", "start": 19.1, "end": 19.2, "score": 0.0}]},
+            ]
+        }
+
+        transcribed_data = convert_to_transcribed_data(result_aligned)
+
+        self.assertEqual([(d.word, d.start) for d in transcribed_data], [("fine ", 1.5), ("la ", 10.0), ("la ", 19.1)])
+
+
+class RemoveLabelsTest(unittest.TestCase):
+    def test_sound_labels_and_subtitle_credits_are_removed(self):
+        segments = [{"text": " Music. Outro"}, {"text": "The music is loud"},
+                    {"text": "Untertitel der Amara.org-Community"}, {"text": "[Musik]"}]
+
+        self.assertEqual(remove_labels(segments), [{"text": "The music is loud"}])
+
+    def test_invented_video_sign_off_is_removed(self):
+        segments = [{"text": "La la la"}, {"text": " Wir sehen uns im nächsten Video!"}]
+
+        self.assertEqual(remove_labels(segments), [{"text": "La la la"}])
 
 
 class CharTimingTest(unittest.TestCase):

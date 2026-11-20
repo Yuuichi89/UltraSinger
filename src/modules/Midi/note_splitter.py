@@ -4,6 +4,7 @@ import copy
 
 import librosa
 import numpy as np
+from scipy.ndimage import maximum_filter1d, median_filter
 
 from modules.Audio.key_detector import quantize_note_to_key
 from modules.Midi.MidiSegment import MidiSegment
@@ -15,8 +16,15 @@ from modules.console_colors import ULTRASINGER_HEAD
 VOICED_CONFIDENCE = 0.6
 # A syllable needs at least this many voiced frames to get a pitch of its own
 MIN_VOICED_FRAMES = 3
+# The pitch of frames with at least this confidence is taken at its word
+RELIABLE_CONFIDENCE = 0.9
 # Below this confidence there is no voice at all, not even a spoken or whispered one
+# (only used for pitch data without loudness)
 SOUND_CONFIDENCE = 0.4
+# What is this much quieter (dB) than the singing within LEVEL_WINDOW seconds around it is not
+# the singer: reverb, background vocals or instruments that are left in the separated vocals
+MAX_LEVEL_DROP = 18.0
+LEVEL_WINDOW = 5.0
 # A word is checked for a voice in a time span of at least this length (seconds)
 SOUND_WINDOW = 0.3
 # Pitch changes shorter than this (seconds) are ornaments or glides, not notes
@@ -29,6 +37,10 @@ MAX_SCOOP_LENGTH = 0.3
 MAX_SCOOP_INTERVAL = 2
 # Syllables shorter than this (seconds) were most likely squeezed in by the alignment
 MIN_SYLLABLE_LENGTH = 0.12
+# A passage that was transcribed but is not part of the known lyrics is only kept if it is sung
+# on a pitch for at least this share of its time. Lyrics may leave out a repeated chorus, but
+# what else is missing in them is spoken or not the singer.
+MIN_SUNG_SHARE = 0.5
 # Nobody sings this many syllables in a row within MAX_CRAMMED_DURATION seconds: the alignment
 # could not find the passage and crammed it in somewhere
 MIN_CRAMMED_SYLLABLES = 6
@@ -42,6 +54,14 @@ MAX_BRIDGED_GAP = 0.2
 # A syllable is held at most this long (seconds) after the alignment has seen its last letter.
 # Singing that goes on longer belongs to words that are missing in the lyrics.
 MAX_HELD_LENGTH = 4.0
+# A syllable is over when the voice gets this much quieter (dB) than the syllable was. What
+# sounds on at its pitch then is an echo or an instrument that is left in the separated vocals.
+MAX_LOUDNESS_DROP = 10.0
+# A syllable does not jump by more than this (semitones) from one moment to the next. A voice
+# that does is another one (e.g. background vocals that set in when the singer has finished).
+MAX_HELD_INTERVAL = 7.0
+# Within the time that the alignment gives a syllable, it may pause this long (seconds)
+MAX_INNER_GAP = 0.6
 # A note starts at most this long (seconds) before its first voiced frame (leading consonants)
 ONSET_LEAD = 0.1
 # Two syllables closer than this (seconds) follow each other without a break
@@ -55,6 +75,12 @@ NOTE_CHANGE_PENALTY = 4.0
 # Upper limit for the cost of a single frame, so pitch detection glitches stay cheap
 MAX_FRAME_COST = 2.5
 
+# In a rap song a line is rapped, not sung, if it has at least this many syllables per second
+# or at most this share of notes that are held for HELD_NOTE_LENGTH seconds or longer
+MIN_RAP_SPEED = 4.0
+MAX_RAP_HELD_SHARE = 0.2
+HELD_NOTE_LENGTH = 0.3
+
 CONTINUATION = "~"
 FALLBACK_NOTE = 60  # C4, only used when a song has no pitched syllable at all
 
@@ -63,6 +89,8 @@ def create_notes_from_syllables(
         transcribed_data: list[TranscribedData],
         pitched_data: PitchedData,
         allowed_notes: set[str] = None,
+        rap_notes: bool = False,
+        lyrics_only: bool = False,
 ) -> tuple[list[MidiSegment], list[TranscribedData]]:
     """Create the notes of a song from its syllables and its pitch curve.
 
@@ -70,19 +98,26 @@ def create_notes_from_syllables(
     syllable, it is continued with "~" notes. Words in silent parts (the transcription
     sometimes invents words there) are dropped.
 
+    rap_notes: Make notes whose pitch can not be measured (spoken syllables) rap notes.
+               Otherwise they get the pitch of the note before them.
+    lyrics_only: Leave out everything the known lyrics do not contain, even if it is sung
+
     Returns the notes and the transcribed data, one entry per note in both lists.
     """
     print(f"{ULTRASINGER_HEAD} Creating notes from the pitch of each syllable")
 
     times, midi = __voiced_pitch(pitched_data)
     hop = float(np.median(np.diff(times))) if len(times) > 1 else 0.0
+    sound = __sound(pitched_data, hop)
+    midi[~sound] = np.nan
 
     syllables = [copy.copy(data) for data in transcribed_data]
     __remove_overlaps(syllables)
+    syllables = __remove_spoken_passages(syllables, times, midi, hop, lyrics_only)
     syllables = __repair_crammed_syllables(syllables, times, midi, hop)
-    __extend_to_end_of_singing(syllables, times, midi, hop)
-    syllables = __remove_silent_words(syllables, pitched_data)
     __move_boundaries_to_pauses(syllables, times, midi, hop)
+    __limit_to_singing(syllables, times, midi, hop, pitched_data.loudness)
+    syllables = __remove_silent_words(syllables, times, sound)
 
     notes_per_syllable = []
     for syllable in syllables:
@@ -92,6 +127,7 @@ def create_notes_from_syllables(
             notes = [(*__unpitched_span(syllable), None)]
         notes_per_syllable.append(notes)
     __extend_squeezed_syllables(notes_per_syllable)
+    __take_reliable_pitch(notes_per_syllable, times, midi, np.asarray(pitched_data.confidence, dtype=float))
 
     midi_segments = []
     new_transcribed_data = []
@@ -113,8 +149,11 @@ def create_notes_from_syllables(
             data.is_line_end = syllable.is_line_end and is_last
             data.is_hyphen = syllable.is_hyphen or len(notes) > 1
             new_transcribed_data.append(data)
-            midi_segments.append(MidiSegment(note, start, end, word, data.is_phrase_end, data.is_line_end))
+            midi_segments.append(MidiSegment(note, start, end, word, data.is_phrase_end, data.is_line_end,
+                                             is_rap=rap_notes and note is None))
 
+    unpitched = sum(midi_segment.note is None for midi_segment in midi_segments)
+    print(f"{ULTRASINGER_HEAD} {unpitched} of {len(midi_segments)} notes have no pitch that could be measured (spoken or rapped)")
     __fill_missing_notes(midi_segments)
     for midi_segment in midi_segments:
         midi_segment.note = librosa.midi_to_note(midi_segment.note, unicode=False)
@@ -122,6 +161,29 @@ def create_notes_from_syllables(
             midi_segment.note = quantize_note_to_key(midi_segment.note, allowed_notes)
 
     return __merge_repeated_continuations(midi_segments, new_transcribed_data)
+
+
+def mark_rap_lines(midi_segments: list[MidiSegment], line_breaks: set[int]) -> None:
+    """Make the notes of the rapped lines of a rap song rap notes, which only count the rhythm.
+
+    Nobody can hit the pitch of fast speech syllable by syllable. Slower lines with held
+    notes (a sung hook) keep their pitch. Whether a line is rapped can only be told apart
+    from fast singing within a song that is known to be a rap song.
+
+    line_breaks: The indices of the last note of every line, except the last line
+    """
+    first = 0
+    for last in [*sorted(line_breaks), len(midi_segments) - 1]:
+        line = midi_segments[first:last + 1]
+        first = last + 1
+        if not line:
+            continue
+        syllables = sum(midi_segment.word.strip() != CONTINUATION for midi_segment in line)
+        speed = syllables / max(line[-1].end - line[0].start, 0.1)
+        held = sum(midi_segment.end - midi_segment.start >= HELD_NOTE_LENGTH for midi_segment in line) / len(line)
+        if speed >= MIN_RAP_SPEED or held <= MAX_RAP_HELD_SHARE:
+            for midi_segment in line:
+                midi_segment.is_rap = True
 
 
 def split_into_notes(times: np.ndarray, midi: np.ndarray, start: float, end: float,
@@ -339,39 +401,78 @@ def __repair_crammed_syllables(syllables: list[TranscribedData], times: np.ndarr
     return [syllable for index, syllable in enumerate(syllables) if index not in removed]
 
 
-def __extend_to_end_of_singing(syllables: list[TranscribedData], times: np.ndarray, midi: np.ndarray,
-                               hop: float) -> None:
+def __limit_to_singing(syllables: list[TranscribedData], times: np.ndarray, midi: np.ndarray,
+                       hop: float, loudness: list[float] = None) -> None:
     """Let every syllable last as long as it is sung.
 
     The alignment only tells when the letters of a syllable are recognized, which says
-    little about how long the syllable is held (short words like "I" or "a" often get
-    just a few milliseconds). So a syllable lasts until the singing pauses, at the
-    latest until the next syllable starts.
+    little about how long the syllable is held: short words like "I" or "a" often get
+    just a few milliseconds, the last word of a phrase sometimes many seconds. So a
+    syllable lasts until the singing pauses, gets much quieter than the syllable was or
+    jumps to another pitch, at the latest until the next syllable starts.
     """
+    loudness = None if loudness is None else np.asarray(loudness, dtype=float)
+
     for i, syllable in enumerate(syllables):
         limit = min(syllables[i + 1].start if i + 1 < len(syllables) else float("inf"),
                     syllable.end + MAX_HELD_LENGTH)
-        voiced = __voiced_times(times, midi, syllable.start, limit)
-        sung_before_end = voiced[voiced < syllable.end]
-        last_sung = sung_before_end[-1] if len(sung_before_end) else syllable.end
-        end = syllable.end
-        for time in voiced[voiced >= syllable.end]:
-            if time - last_sung > MAX_BRIDGED_GAP:
+        last_sung = None
+        pitch = None
+        loudest = -np.inf
+        ends_early = False
+        for frame in range(int(np.searchsorted(times, syllable.start, side="left")),
+                           int(np.searchsorted(times, limit, side="left"))):
+            # Within the time of the alignment the syllable may pause (e.g. for a consonant)
+            max_gap = MAX_INNER_GAP if times[frame] < syllable.end else MAX_BRIDGED_GAP
+            if last_sung is not None and times[frame] - last_sung > max_gap:
+                ends_early = times[frame] < syllable.end
                 break
-            last_sung = time
-            end = min(float(time + hop), limit)
-        syllable.end = end
+            if np.isnan(midi[frame]):
+                continue
+            # Within the time of the alignment the loudness goes up and down with the sounds of
+            # the syllable. Only what follows has to keep up with it to be a part of the syllable.
+            is_held = times[frame] >= syllable.end
+            if is_held and loudness is not None and loudness[frame] < loudest - MAX_LOUDNESS_DROP:
+                continue
+            if pitch is not None and abs(midi[frame] - pitch) > MAX_HELD_INTERVAL:
+                continue
+            last_sung = times[frame]
+            pitch = midi[frame]
+            if loudness is not None:
+                loudest = max(loudest, loudness[frame])
+
+        if last_sung is not None:
+            sung_end = max(min(float(last_sung + hop), limit), syllable.start)
+            # Short breaks of the voice within the time of the alignment are part of the syllable
+            # (many spoken syllables are voiced for a moment only)
+            syllable.end = sung_end if ends_early else max(sung_end, min(syllable.end, limit))
 
 
-def __remove_silent_words(syllables: list[TranscribedData], pitched_data: PitchedData) -> list[TranscribedData]:
-    """Drop words where there is no voice at all.
+def __sound(pitched_data: PitchedData, hop: float) -> np.ndarray:
+    """Tell for every frame of the pitch data whether the singer can be heard in it"""
+    confidence = np.asarray(pitched_data.confidence, dtype=float)
+    voiced = confidence >= VOICED_CONFIDENCE
+    if pitched_data.loudness is None or hop <= 0 or not voiced.any():
+        # No loudness known: a voice at least, be it spoken or whispered
+        return confidence >= SOUND_CONFIDENCE
+
+    # Loud enough compared to the singing around: the loudest voiced frames nearby,
+    # smoothed so that a single pop does not count as singing
+    loudness = np.asarray(pitched_data.loudness, dtype=float)
+    sung = np.where(voiced, median_filter(loudness, size=5, mode="nearest"), -np.inf)
+    level = maximum_filter1d(sung, size=2 * int(LEVEL_WINDOW / hop) + 1, mode="nearest")
+    # (no voiced frame nearby at all: nobody sings there)
+    return np.isfinite(level) & (loudness >= level - MAX_LEVEL_DROP)
+
+
+def __remove_silent_words(syllables: list[TranscribedData], times: np.ndarray,
+                          sound: np.ndarray) -> list[TranscribedData]:
+    """Drop words where the singer can not be heard.
 
     Spoken or rapped words often have no clear pitch, they are kept. Only words in
-    silent parts go, which the transcription sometimes invents.
+    silent parts go, which the transcription sometimes invents, and words that the
+    alignment placed on background vocals or instruments.
     """
-    times = np.asarray(pitched_data.times, dtype=float)
-    sound = np.asarray(pitched_data.confidence, dtype=float) >= SOUND_CONFIDENCE
-
     def has_sound(syllable: TranscribedData) -> bool:
         # Fast syllables are shorter than the frames it takes to tell, so look a bit around them
         middle = (syllable.start + syllable.end) / 2
@@ -379,15 +480,52 @@ def __remove_silent_words(syllables: list[TranscribedData], pitched_data: Pitche
         last = int(np.searchsorted(times, max(syllable.end, middle + SOUND_WINDOW / 2), side="left"))
         return int(sound[first:last].sum()) >= MIN_VOICED_FRAMES
 
+    # The words with their syllables, line by line of the lyrics
+    lines = [[[]]]
+    for syllable in syllables:
+        lines[-1][-1].append(syllable)
+        if syllable.is_word_end:
+            lines[-1].append([])
+            if syllable.is_line_end:
+                lines.append([[]])
+
     remaining = []
-    word = []
-    for data in syllables:
-        word.append(data)
-        if data.is_word_end:
-            if any(has_sound(syllable) for syllable in word):
-                remaining.extend(word)
-            word = []
-    remaining.extend(word)
+    for line in lines:
+        words = [word for word in line if word]
+        heard = [word for word in words if any(has_sound(syllable) for syllable in word)]
+        # A line that is mostly not to be heard is not sung here: what is left of it is a coincidence
+        if 2 * len(heard) >= len(words) or not any(word[-1].is_line_end for word in words):
+            remaining.extend(syllable for word in heard for syllable in word)
+    return remaining
+
+
+def __remove_spoken_passages(syllables: list[TranscribedData], times: np.ndarray, midi: np.ndarray,
+                             hop: float, lyrics_only: bool) -> list[TranscribedData]:
+    """Drop passages that the known lyrics do not contain, unless they are sung.
+
+    Sung means on a pitch for most of the time. A spoken introduction can pass as that, and
+    neither speed nor held notes tell it apart from fast singing reliably. So lyrics_only
+    drops all of these passages, for songs where the lyrics are known to be complete.
+    """
+    remaining = []
+    passage = []
+    for syllable in [*syllables, None]:
+        if syllable is not None and syllable.is_unconfirmed:
+            passage.append(syllable)
+            continue
+        if passage:
+            duration = passage[-1].end - passage[0].start
+            sung = len(__voiced_times(times, midi, passage[0].start, passage[-1].end)) * hop
+            is_sung = duration > 0 and sung / duration >= MIN_SUNG_SHARE
+            words = sum(syllable.is_word_end for syllable in passage)
+            print(f"{ULTRASINGER_HEAD} A passage of {words} words at {passage[0].start:.0f} s is not part of the lyrics: "
+                  + ("leaving it out" if lyrics_only else
+                     "it is sung, keeping it" if is_sung else "it is spoken, leaving it out"))
+            if is_sung and not lyrics_only:
+                remaining.extend(passage)
+            passage = []
+        if syllable is not None:
+            remaining.append(syllable)
     return remaining
 
 
@@ -448,6 +586,24 @@ def __split_at_first_pause(voiced: np.ndarray) -> np.ndarray | None:
 def __is_fragment(part: np.ndarray, whole: np.ndarray) -> bool:
     """A fragment is long enough to be heard, but clearly the smaller part of its syllable"""
     return MIN_VOICED_FRAMES <= len(part) < len(whole) / 2
+
+
+def __take_reliable_pitch(notes_per_syllable: list[list[tuple]], times: np.ndarray, midi: np.ndarray,
+                          confidence: np.ndarray) -> None:
+    """Give every note the pitch that is measured most reliably in its own time.
+
+    Where the notes begin and end was decided on all voiced frames, with a preference
+    for staying on a note. The pitch of a note is better taken from the frames the pitch
+    detection is sure about: their median, which a slide into the note does not move.
+    """
+    reliable = np.where(confidence >= RELIABLE_CONFIDENCE, midi, np.nan)
+    for notes in notes_per_syllable:
+        for i, (start, end, note) in enumerate(notes):
+            first = int(np.searchsorted(times, start, side="left"))
+            last = int(np.searchsorted(times, end, side="left"))
+            pitches = reliable[first:last][~np.isnan(reliable[first:last])]
+            if len(pitches) >= MIN_VOICED_FRAMES:
+                notes[i] = (start, end, int(np.round(np.median(pitches))))
 
 
 def __fill_missing_notes(midi_segments: list[MidiSegment]) -> None:

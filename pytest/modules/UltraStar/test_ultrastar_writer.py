@@ -203,6 +203,18 @@ class TestNoteTiming(unittest.TestCase):
         self.assertTrue(all(int(note[2]) >= 1 for note in notes))
 
 
+class TestNoteTypes(unittest.TestCase):
+    def test_rap_note_is_written_as_such(self):
+        midi_segments = [MidiSegment("C4", 0.5, 1.0, "Yo ", is_rap=True), MidiSegment("C4", 1.0, 1.5, "sing ")]
+
+        with patch("builtins.open", mock_open()) as mock_file:
+            create_ultrastar_txt(midi_segments, "output.txt", UltrastarTxtValue(), 120)
+
+        written = [args[0][0] for args in mock_file.return_value.__enter__.return_value.write.call_args_list]
+        self.assertEqual([line for line in written if not line.startswith("#")],
+                         ["R 0 13 12 Yo \n", ": 13 13 12 sing \n", "E"])
+
+
 class TestFindLineBreaks(unittest.TestCase):
     def test_line_ends_at_long_pause(self):
         midi_segments = [

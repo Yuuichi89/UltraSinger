@@ -42,7 +42,7 @@ from modules.Midi.midi_creator import (
     create_repitched_midi_segments_from_ultrastar_txt,
     create_midi_file,
 )
-from modules.Midi.note_splitter import create_notes_from_syllables
+from modules.Midi.note_splitter import create_notes_from_syllables, mark_rap_lines
 from modules.Pitcher.pitcher import (
     get_pitch_with_file,
 )
@@ -237,8 +237,12 @@ def run() -> tuple[str, Score, Score]:
         process_data.midi_segments, process_data.transcribed_data = create_notes_from_syllables(
             process_data.transcribed_data,
             process_data.pitched_data,
-            allowed_notes_for_key
+            allowed_notes_for_key,
+            settings.rap_notes,
+            settings.lyrics_only
         )
+        if settings.rap_notes:
+            mark_rap_lines(process_data.midi_segments, ultrastar_writer.find_line_breaks(process_data.midi_segments))
     else:
         process_data.midi_segments = create_repitched_midi_segments_from_ultrastar_txt(process_data.pitched_data,
                                                                                        process_data.parsed_file)
@@ -349,9 +353,7 @@ def get_known_lyrics(process_data: ProcessData) -> list[str]:
     duration = librosa.get_duration(path=process_data.process_data_paths.audio_output_file_path)
     lyrics = []
     for title, artist in songs:
-        found = search_lyrics(title, artist, duration)
-        if found is not None and found not in lyrics:
-            lyrics.append(found)
+        lyrics += [found for found in search_lyrics(title, artist, duration) if found not in lyrics]
     if not lyrics:
         print(f"{ULTRASINGER_HEAD} No lyrics found online, using the transcription only")
     return lyrics
@@ -729,6 +731,10 @@ def init_settings(argv: list[str]) -> Settings:
             settings.cookiefile = arg
         elif opt == "--interactive":
             settings.interactive_mode = True
+        elif opt == "--rap_notes":
+            settings.rap_notes = True
+        elif opt == "--lyrics_only":
+            settings.lyrics_only = True
         elif opt == "--quantize_to_key":
             settings.quantize_to_key = True
         elif opt == "--disable_quantize_to_key":
@@ -776,6 +782,8 @@ def arg_options():
         "keep_cache",
         "musescore_path=",
         "keep_numbers",
+        "rap_notes",
+        "lyrics_only",
         "quantize_to_key",
         "disable_quantize_to_key",
         "interactive",

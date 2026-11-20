@@ -19,6 +19,8 @@ class TranscribedData:
     is_phrase_end: bool = False
     # The word is the last one of a line of the known lyrics
     is_line_end: bool = False
+    # The word was transcribed, but the known lyrics of the song do not contain it
+    is_unconfirmed: bool = False
     # Start time of every letter of the word (None where unknown), from the forced alignment
     char_starts: Optional[list[Optional[float]]] = None
 

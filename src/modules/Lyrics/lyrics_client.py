@@ -9,8 +9,16 @@ USER_AGENT = "UltraSinger (https://github.com/rakuri255/UltraSinger)"
 UNKNOWN_ARTIST = "Unknown Artist"
 
 
-def search_lyrics(title: str, artist: str = None, duration: float = None) -> str | None:
-    """Search the lyrics of a song. Of several versions the one closest to the duration (seconds) wins."""
+# Often there are several versions of the lyrics of a song. Only what was heard can tell which one fits
+MAX_VERSIONS = 3
+
+
+def search_lyrics(title: str, artist: str = None, duration: float = None) -> list[str]:
+    """Search the lyrics of a song.
+
+    Returns the versions of the lyrics that were found, at most MAX_VERSIONS: the ones of
+    the recordings whose duration (seconds) is the closest.
+    """
     params = {"track_name": title}
     if artist and artist != UNKNOWN_ARTIST:
         params["artist_name"] = artist
@@ -21,16 +29,18 @@ def search_lyrics(title: str, artist: str = None, duration: float = None) -> str
         records = response.json()
     except (requests.RequestException, ValueError) as error:
         print(f"{ULTRASINGER_HEAD} {red_highlighted('Lyrics search failed:')} {error}")
-        return None
+        return []
 
     records = [record for record in records if record.get("plainLyrics") and not record.get("instrumental")]
-    if not records:
-        return None
     if duration is not None:
         records.sort(key=lambda record: abs((record.get("duration") or 0) - duration))
 
-    record = records[0]
-    found_name = f"{record.get('artistName')} - {record.get('trackName')}"
-    print(f"{ULTRASINGER_HEAD} Found lyrics on {blue_highlighted('LRCLIB')}: {blue_highlighted(found_name)}")
-    # Synced lyrics have a time stamp in front of every line
-    return record.get("syncedLyrics") or record["plainLyrics"]
+    versions = []
+    for record in records:
+        # Synced lyrics have a time stamp in front of every line
+        lyrics = record.get("syncedLyrics") or record["plainLyrics"]
+        if lyrics not in versions and len(versions) < MAX_VERSIONS:
+            found_name = f"{record.get('artistName')} - {record.get('trackName')}"
+            print(f"{ULTRASINGER_HEAD} Found lyrics on {blue_highlighted('LRCLIB')}: {blue_highlighted(found_name)}")
+            versions.append(lyrics)
+    return versions

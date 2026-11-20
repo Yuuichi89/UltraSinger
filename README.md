@@ -129,8 +129,10 @@ _Not all options working now!_
     --create_audio_chunks   Enable creation of audio chunks. Audio chunks are disabled by default.
     --keep_cache            Keep cache folder after creation. Cache folder is removed by default.
     --plot                  Enable creation of plots. Plots are disabled by default.
-    --quantize_to_key       Quantize notes to detected musical key. Removes pitch slides and out-of-key notes. >> ((default) is enabled)
-    --disable_quantize_to_key  Keep the raw pitch detection without key quantization.
+    --lyrics_only           Leave out everything that the lyrics do not contain (spoken introductions, ad-libs), even if it is sung. Disabled by default.
+    --rap_notes             For rap songs: write rapped lines (fast, hardly any held notes) as rap notes, which only count the rhythm. Disabled by default.
+    --quantize_to_key       Quantize notes to detected musical key. Moves out-of-key notes to a neighbouring note of the key. >> ((default) is disabled)
+    --disable_quantize_to_key  Keep the notes as they are sung, without key quantization (default).
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --musescore_path        path to MuseScore executable
     --keep_numbers          Transcribe numbers as digits and not words
@@ -255,14 +257,28 @@ so `Demucs` is used there. You can choose the separator yourself:
 -i XYZ --separator bs_roformer
 ```
 
+### 🎤 Rap
+
+Nobody can hit the pitch of rapped lines syllable by syllable. UltraStar has rap notes for them,
+which only count the rhythm. Whether a line is rapped or just sung fast can not be told reliably
+for any song, so this has to be turned on for the songs that are rap songs:
+
+```commandline
+-i XYZ --rap_notes
+```
+
+Lines with at least 4 syllables per second or hardly any held notes become rap notes then,
+slower lines with held notes (a sung hook) keep their pitch.
+
 ### 🎵 Key Quantization
 
-By default, UltraSinger quantizes all detected notes to the detected musical key of the song. This helps to:
-* Remove pitch slides and vocal transitions between notes
-* Correct out-of-key notes from pitch detection errors
+The notes are written as they are sung. Slides and vocal transitions between notes are already
+removed when the notes are created.
 
-If you want to keep the raw pitch detection without quantization, use `--disable_quantize_to_key`.
-For most songs  quantization should produces better results.
+With `--quantize_to_key` all notes are moved to the detected musical key of the song in addition.
+This is off by default: singers leave the key on purpose, and the key is not always detected
+correctly. Every note that is moved ends up a semitone away from what is really sung
+(7 to 43 % of the notes in the songs this was measured on).
 
 ### Sheet Music
 

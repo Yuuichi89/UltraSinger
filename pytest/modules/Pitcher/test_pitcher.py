@@ -23,5 +23,18 @@ class PitcherTest(unittest.TestCase):
         plot(pitched_data, test_output, title="pitching test")
         print("done")
 
+    def test_get_loudness(self):
+        # One second of a full scale sine wave, then one second at a tenth of it, then silence
+        import numpy as np
+        sample_rate = 16000
+        tone = np.sin(2 * np.pi * 440 * np.arange(sample_rate) / sample_rate).astype(np.float32)
+        audio = np.concatenate([tone, 0.1 * tone, np.zeros(sample_rate, dtype=np.float32)])
+
+        loudness = test_subject.get_loudness(audio, sample_rate, [0.5, 1.5, 2.5])
+
+        self.assertAlmostEqual(loudness[0], -3.0, delta=0.1)
+        self.assertAlmostEqual(loudness[1], -23.0, delta=0.1)
+        self.assertLess(loudness[2], -90)
+
 if __name__ == "__main__":
     unittest.main()

@@ -53,6 +53,36 @@ DEFAULT_ALIGN_MODELS = {
 }
 
 
+# Where nobody sings, whisper tends to write what it was trained on for such places: a label
+# for the sound or the credits of a subtitle file. Nothing of that is sung.
+SOUND_LABELS = {"music", "musik", "musique", "música", "musica", "intro", "outro", "instrumental",
+                "applause", "applaus", "applaudissements"}
+SUBTITLE_CREDITS = ("amara.org", "untertitel", "sous-titres", "subtitles by", "subtítulos")
+# Whisper learned from videos and writes their sign-off into silence or noise
+VIDEO_SIGN_OFFS = ("nächsten video", "next video", "thanks for watching", "danke fürs zuschauen",
+                   "prochaine vidéo", "merci d'avoir regardé")
+
+
+def remove_labels(segments: list[dict]) -> list[dict]:
+    """Remove segments that only label a sound (e.g. "Music"), credit a subtitle file or sign off a video"""
+    remaining = []
+    for segment in segments:
+        text = segment["text"].lower()
+        words = re.findall(r"\w+", text)
+        if words and all(word in SOUND_LABELS for word in words):
+            continue
+        if any(phrase in text for phrase in SUBTITLE_CREDITS + VIDEO_SIGN_OFFS):
+            continue
+        remaining.append(segment)
+    return remaining
+
+
+# Put in front of the text of every segment before it is aligned (a "word" without letters)
+ONSET_MARK = "¶"
+# Below this confidence (0 to 1) of all words of a segment, the alignment found nothing in the audio
+MIN_ALIGNMENT_CONFIDENCE = 0.1
+
+
 class WhisperModel(Enum):
     """Whisper model"""
     TINY = "tiny"
@@ -114,8 +144,8 @@ def transcribe_with_whisper(
 ) -> TranscriptionResult:
     """Transcribe with whisper
 
-    lyrics: Known lyrics of the song, if there are any. The first ones that fit what was
-            heard replace the transcribed text.
+    lyrics: Known lyrics of the song, if there are any. The ones that fit what was heard
+            best replace the transcribed text.
     """
     # Info: Regardless of the audio sampling rate used in the original audio file, whisper resample the audio signal to 16kHz (via ffmpeg). So the standard input from (44.1 or 48 kHz) should work.
     print(
@@ -165,7 +195,7 @@ def transcribe_with_whisper(
             )
             raise ve
 
-        segments = result["segments"]
+        segments = remove_labels(result["segments"])
 
         #Addition for numbers to words (Using previous code from louispan in PR#135)
         convert_numbers = None
@@ -174,16 +204,24 @@ def transcribe_with_whisper(
             for obj in segments:
                 obj["text"] = convert_numbers(obj["text"])
 
+        # Of all lyrics that fit, take the ones that contain the most of what was heard
+        # (a shorter version of a song fits just as well, but lacks a part of it)
         known_lyrics, corrected = None, None
         for lyrics_text in lyrics or []:
-            known_lyrics = parse_lyrics(lyrics_text, convert_numbers)
-            corrected = correct_transcription(segments, known_lyrics)
-            if corrected is not None:
-                segments = corrected.segments
-                break
+            candidate_lyrics = parse_lyrics(lyrics_text, convert_numbers)
+            candidate = correct_transcription(segments, candidate_lyrics)
+            if candidate is not None and (corrected is None or candidate.heard_words > corrected.heard_words):
+                known_lyrics, corrected = candidate_lyrics, candidate
+        if corrected is not None:
+            print(f"{ULTRASINGER_HEAD} Correcting transcription with the lyrics ({blue_highlighted(f'{corrected.coverage:.0%}')} of their words were heard)")
+            segments = corrected.segments
 
         # align whisper output
         def align(segments_to_align: list[dict]) -> list[TranscribedData]:
+            # whisperx lets the first letter of a segment begin where the segment begins, whenever
+            # it is really sung. With a mark in front of the text the mark takes that place.
+            segments_to_align = [{**segment, "text": f"{ONSET_MARK} {segment['text'].strip()}"}
+                                 for segment in segments_to_align]
             result_aligned = whisperx.align(
                 segments_to_align,
                 model_a,
@@ -196,6 +234,9 @@ def transcribe_with_whisper(
 
         transcribed_data = align(segments)
         if corrected is not None:
+            if len(transcribed_data) == len(corrected.lines):
+                for word, line in zip(transcribed_data, corrected.lines):
+                    word.is_unconfirmed = line is None
             transcribed_data = realign_to_synced_lyrics(transcribed_data, corrected, known_lyrics, align)
 
         return TranscriptionResult(transcribed_data, detected_language)
@@ -266,12 +307,32 @@ def __apply_char_timings(vtd: TranscribedData, word_chars: list[dict]) -> None:
     vtd.char_starts = [c.get("start") for c in letters]
 
 
+def __anchor_failed_alignment(words: list[TranscribedData], segment_start: float) -> None:
+    """Let the words of a segment begin with the segment if they could not be aligned at all.
+
+    For a voice that the alignment model does not understand (e.g. pitched up) it finds
+    no letter in the audio and crams all words into the end of the segment. All that is
+    known then is that they are sung somewhere in the segment, from its beginning on.
+    """
+    if words and segment_start is not None:
+        confidence = sum(word.confidence or 0 for word in words) / len(words)
+        if confidence < MIN_ALIGNMENT_CONFIDENCE and words[0].start > segment_start:
+            words[0].start = segment_start
+
+
 def convert_to_transcribed_data(result_aligned):
     transcribed_data = []
+    segment_start = None  # of the segment that was given to the alignment (begins with the onset mark)
+    segment_position = 0
     for segment in result_aligned["segments"]:
         chars_per_word = __words_from_chars(segment.get("chars") or [])
         has_char_timings = len(chars_per_word) == len(segment["words"])
         for word_index, obj in enumerate(segment["words"]):
+            if obj["word"] == ONSET_MARK:
+                __anchor_failed_alignment(transcribed_data[segment_position:], segment_start)
+                segment_start = obj.get("start")
+                segment_position = len(transcribed_data)
+                continue
             if not any(char.isalnum() for char in obj["word"]):
                 # Punctuation that whisperx cut off a word at the end of a sentence
                 continue
@@ -294,4 +355,5 @@ def convert_to_transcribed_data(result_aligned):
                           f'Fixing it by placing it after the previous word: "{previous.word}". At start: {vtd.start} end: {vtd.end}. Fix it manually!'
                 print(f"{red_highlighted(msg)}")
             transcribed_data.append(vtd)  # and add it to list
+    __anchor_failed_alignment(transcribed_data[segment_position:], segment_start)
     return transcribed_data

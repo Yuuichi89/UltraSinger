@@ -21,17 +21,20 @@ MIN_UNKNOWN_PASSAGE = 6
 
 # Synced lyrics belong to this recording if at least this share of their lines starts
 # within SYNC_TOLERANCE seconds of where the line was found in the audio
-MIN_SYNCED_SHARE = 0.7
+MIN_SYNCED_SHARE = 0.6
 SYNC_TOLERANCE = 0.75
+# A line that was heard stays where it is if its words fit the audio at the time stamp worse
+# by more than this (confidence of the alignment, 0 to 1)
+MAX_CONFIDENCE_LOSS = 0.1
 # A line that was found further than this (seconds) from its time stamp is aligned once more
 MAX_LINE_DEVIATION = 0.3
-# The line is then searched this many seconds around the time span given by the time stamps,
-# in a window of at most MAX_WINDOW seconds
-WINDOW_MARGIN = 0.4
+# The line is then searched from this many seconds before its time stamp until this many seconds
+# after the next time stamp, in a window of at most MAX_WINDOW seconds
+WINDOW_LEAD = 0.8
+WINDOW_TAIL = 0.4
 MAX_WINDOW = 30
-# A line that the transcription did not hear and that is not found within this many seconds
-# of its time stamp either (e.g. words of a language the models do not know) is placed there
-MAX_UNHEARD_DEVIATION = 0.5
+# A line that the transcription did not hear and that is not found near its time stamp either
+# (e.g. words of a language the models do not know) is placed there, at the pace of the song.
 # Seconds per letter for such lines if the song has no other line to take the pace from
 DEFAULT_PACE = 0.08
 
@@ -46,8 +49,10 @@ LOOKALIKES = str.maketrans("АВЕКМНОРСТУХаеорсухЅѕІіЈј",
 MIN_CYRILLIC_SHARE = 0.05
 TIME_STAMP = re.compile(r"^\s*\[(\d+):(\d+(?:[.:]\d+)?)\]")
 TAG = re.compile(r"\[[^\]]*\]")
+# Lyrics have background vocals and remarks in brackets, also over several lines: nothing to sing
+BRACKETS = re.compile(r"\([^()]{0,1000}\)")
 SECTION_LABEL = re.compile(
-    r"^\W*(chorus|refrain|verse|strophe|bridge|intro|outro|hook|pre-chorus|interlude|instrumental|solo)\b"
+    r"^\W*(chorus|refrain\w{0,2}|verse|strophe|bridge|intro|outro|hook|pre-chorus|interlude|instrumental|solo|part)\b"
     r"[\s\d\W]*(x\s*\d+|\d+\s*x)?\W*$",
     re.IGNORECASE,
 )
@@ -74,17 +79,24 @@ class CorrectedTranscription:
     lines: list[Optional[int]]
     # For every word of the segments whether the transcription heard exactly this word
     heard: list[bool]
+    # Share of the words of the lyrics that the transcription heard
+    coverage: float = 0
+
+    @property
+    def heard_words(self) -> int:
+        """Number of words of the lyrics that the transcription heard"""
+        return sum(heard and line is not None for heard, line in zip(self.heard, self.lines))
 
 
 def parse_lyrics(text: str, convert_line: Callable[[str], str] = None) -> Lyrics:
-    """Split lyrics into their lines and words, without tags like [Chorus].
+    """Split lyrics into their lines and words, without tags like [Chorus] and without (background vocals).
 
     convert_line: Applied to the text of every line, e.g. to write numbers as words
     """
     lines = []
     starts = []
     time_stamps = []
-    for line in __replace_lookalikes(text).splitlines():
+    for line in BRACKETS.sub(" ", __replace_lookalikes(text)).splitlines():
         start = None
         time_stamp = TIME_STAMP.match(line)
         if time_stamp:
@@ -161,7 +173,6 @@ def correct_transcription(segments: list[dict], lyrics: Lyrics) -> CorrectedTran
         print(f"{ULTRASINGER_HEAD} {red_highlighted('Lyrics do not fit the song')}"
               f" (only {coverage:.0%} of their words were heard), ignoring them")
         return None
-    print(f"{ULTRASINGER_HEAD} Correcting transcription with the lyrics ({blue_highlighted(f'{coverage:.0%}')} of their words were heard)")
 
     words_per_segment = [[] for _ in segments]  # (word, line of the lyrics, heard)
     speed = __words_per_second(segments)
@@ -192,7 +203,7 @@ def correct_transcription(segments: list[dict], lyrics: Lyrics) -> CorrectedTran
             words_per_segment[index].append((word, line_index, operation == "equal"))
             line_segment[line_index] = index
 
-    corrected = CorrectedTranscription([], [], [])
+    corrected = CorrectedTranscription([], [], [], coverage)
     for segment, words in zip(segments, words_per_segment):
         if words:
             corrected.segments.append({**segment, "text": " ".join(word for word, _, _ in words)})
@@ -216,8 +227,7 @@ def realign_to_synced_lyrics(
 
     The words of the lyrics were aligned within the segments of the transcription, which
     fails for lines that the transcription did not hear or assigned to the wrong segment.
-    Such a line is aligned once more around its time stamp. The result is only taken
-    if the words fit the audio there at least as well as before.
+    Such a line is aligned once more around its time stamp and moved there if it is found.
 
     transcribed_data: The aligned words of the corrected transcription
     align: Aligns the text of segments (text, start, end) to the audio
@@ -243,18 +253,24 @@ def realign_to_synced_lyrics(
     heard = [deviations[line] for line in heard_lines]
     if len(heard) < 2:
         return transcribed_data
-    offset = statistics.median(heard)
-    synced_share = sum(abs(deviation - offset) <= SYNC_TOLERANCE for deviation in heard) / len(heard)
+    offset, synced_share = __fit_offset(heard)
     if synced_share < MIN_SYNCED_SHARE:
-        print(f"{ULTRASINGER_HEAD} The time stamps of the lyrics do not fit this recording, ignoring them")
+        print(f"{ULTRASINGER_HEAD} The time stamps of the lyrics do not fit this recording "
+              f"(only {synced_share:.0%} of the lines), ignoring them")
         return transcribed_data
+
+    # Lines from before the start of this recording are not part of it (e.g. a video without the intro)
+    cut_off = {line for line in words_of_line
+               if line not in heard_lines and lyrics.time_spans[line][0] + offset < -WINDOW_LEAD}
+    for line in cut_off:
+        del deviations[line]
 
     misplaced = [line for line, deviation in deviations.items() if abs(deviation - offset) > MAX_LINE_DEVIATION]
     segments = []
     for line in misplaced:
         start, end = lyrics.time_spans[line]
-        start = max(start + offset - WINDOW_MARGIN, 0)
-        end = start + MAX_WINDOW if end is None else min(end + offset + WINDOW_MARGIN, start + MAX_WINDOW)
+        start = max(start + offset - WINDOW_LEAD, 0)
+        end = start + MAX_WINDOW if end is None else min(end + offset + WINDOW_TAIL, start + MAX_WINDOW)
         text = " ".join(transcribed_data[index].word.strip() for index in words_of_line[line])
         segments.append({"text": text, "start": start, "end": end})
     realigned = align(segments) if segments else []
@@ -273,12 +289,18 @@ def realign_to_synced_lyrics(
         position += len(words)
 
         start, end = lyrics.time_spans[line]
-        if line in heard_lines:
-            # Both places are possible: take the one where the words fit the audio better
-            if __confidence(candidates) < __confidence(words):
-                continue
-        elif abs(candidates[0].start - (start + offset)) > MAX_UNHEARD_DEVIATION:
-            candidates = __place_at_pace(words, start + offset, None if end is None else end + offset, pace)
+        found_at_time_stamp = abs(candidates[0].start - (start + offset)) <= SYNC_TOLERANCE
+        if line not in heard_lines:
+            if not found_at_time_stamp:
+                # Words that no model understands: all that is known is the time stamp
+                candidates = __place_at_pace(words, start + offset, None if end is None else end + offset, pace)
+        elif not found_at_time_stamp:
+            # Not there either: this time stamp may be the wrong one
+            continue
+        elif (abs(deviations[line] - offset) <= SYNC_TOLERANCE
+              and __confidence(candidates) < __confidence(words) - MAX_CONFIDENCE_LOSS):
+            # Both places are close to the time stamp, and the words fit the audio clearly better here
+            continue
 
         repaired += 1
         for index, word, candidate in zip(words_of_line[line], words, candidates):
@@ -288,8 +310,22 @@ def realign_to_synced_lyrics(
             transcribed_data[index] = candidate
 
     print(f"{ULTRASINGER_HEAD} Time stamps of the lyrics: {blue_highlighted(str(repaired))} of "
-          f"{len(words_of_line)} lines were moved to their time stamp")
-    return transcribed_data
+          f"{len(words_of_line)} lines were moved to their time stamp"
+          + (f", {len(cut_off)} lines from before the start of the recording were removed" if cut_off else ""))
+    removed = {index for line in cut_off for index in words_of_line[line]}
+    return [word for index, word in enumerate(transcribed_data) if index not in removed]
+
+
+def __fit_offset(deviations: list[float]) -> tuple[float, float]:
+    """Find the offset between the time stamps and the recording that fits the most lines.
+
+    Returns the offset (seconds) and the share of the lines that it fits.
+    """
+    def fitting(offset: float) -> list[float]:
+        return [deviation for deviation in deviations if abs(deviation - offset) <= SYNC_TOLERANCE]
+
+    fitting_most = max((fitting(deviation) for deviation in deviations), key=len)
+    return statistics.median(fitting_most), len(fitting_most) / len(deviations)
 
 
 def __letters(word: TranscribedData) -> int:

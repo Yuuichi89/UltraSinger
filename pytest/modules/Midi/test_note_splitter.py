@@ -5,7 +5,8 @@ import unittest
 import librosa
 import numpy as np
 
-from src.modules.Midi.note_splitter import create_notes_from_syllables, track_notes
+from src.modules.Midi.MidiSegment import MidiSegment
+from src.modules.Midi.note_splitter import create_notes_from_syllables, mark_rap_lines, track_notes
 from src.modules.Pitcher.pitched_data import PitchedData
 from src.modules.Speech_Recognition.TranscribedData import TranscribedData
 
@@ -52,6 +53,26 @@ class TrackNotesTest(unittest.TestCase):
         values = np.array([60.0] * 30 + [72.0] * 2 + [60.0] * 30)
 
         self.assertEqual(set(track_notes(values).tolist()), {60})
+
+
+class MarkRapLinesTest(unittest.TestCase):
+    def test_fast_lines_become_rap_notes_and_a_sung_hook_keeps_its_pitch(self):
+        # Eight syllables in 1.6 seconds, then a hook of three notes that are held for half a second each
+        rapped = [MidiSegment("C4", i * 0.2, (i + 1) * 0.2, "yo ") for i in range(8)]
+        hook = [MidiSegment("E4", 2.0 + i * 0.6, 2.5 + i * 0.6, "ooh ") for i in range(3)]
+
+        mark_rap_lines(rapped + hook, {7})
+
+        self.assertEqual([s.is_rap for s in rapped], [True] * 8)
+        self.assertEqual([s.is_rap for s in hook], [False] * 3)
+
+    def test_slow_spoken_line_without_held_notes_is_rap_too(self):
+        # Three short syllables with breaks between them
+        line = [MidiSegment("C4", i * 0.5, i * 0.5 + 0.15, "hey ") for i in range(3)]
+
+        mark_rap_lines(line, set())
+
+        self.assertEqual([s.is_rap for s in line], [True] * 3)
 
 
 class CreateNotesFromSyllablesTest(unittest.TestCase):
@@ -154,6 +175,49 @@ class CreateNotesFromSyllablesTest(unittest.TestCase):
 
         self.assert_notes(midi_segments, [("Hi ", "C4", 0.0, 1.0), ("yo ", "C4", 1.2, 1.4)])
 
+    def test_syllable_ends_when_only_a_quiet_echo_is_left(self):
+        # "one" is sung for half a second, then its pitch sounds on 15 dB quieter until "two" starts
+        pitched_data = pitch_curve([(2.0, 60), (1.0, 62)])
+        frames = len(pitched_data.times)
+        pitched_data.loudness = [-5.0 if time < 0.5 or time >= 2.0 else -20.0 for time in pitched_data.times]
+        self.assertEqual(len(pitched_data.loudness), frames)
+        transcribed_data = [syllable("one ", 0.0, 0.3), syllable("two ", 2.0, 2.5)]
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assert_notes(midi_segments, [("one ", "C4", 0.0, 0.5), ("two ", "D4", 2.0, 3.0)])
+
+    def test_syllable_ends_when_another_voice_sets_in(self):
+        # The singer holds "Oh" for a second, then a choir sets in an octave higher
+        pitched_data = pitch_curve([(1.0, 60), (2.0, 72)])
+        pitched_data.loudness = [-5.0] * len(pitched_data.times)
+        transcribed_data = [syllable("Oh ", 0.0, 0.3)]
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assert_notes(midi_segments, [("Oh ", "C4", 0.0, 1.0)])
+
+    def test_line_that_is_mostly_not_to_be_heard_is_removed(self):
+        # Of the first line of the lyrics only its last word happens to be where something is sung
+        pitched_data = pitch_curve([(2.0, None), (2.0, 60)])
+        transcribed_data = [syllable("one ", 0.5, 0.9), syllable("two ", 1.0, 1.4), syllable("three ", 2.0, 2.2),
+                            syllable("four ", 2.2, 3.0), syllable("five ", 3.0, 4.0)]
+        transcribed_data[2].is_line_end = True
+        transcribed_data[4].is_line_end = True
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assertEqual([s.word for s in midi_segments], ["four ", "five "])
+
+    def test_syllable_ends_with_the_singing_even_if_the_alignment_says_otherwise(self):
+        # The alignment gives "Oh" eight seconds, but it is sung for one. Then somebody speaks.
+        pitched_data = pitch_curve([(1.0, 60), (2.0, None), (5.0, 50)])
+        transcribed_data = [syllable("Oh ", 0.0, 8.0)]
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assert_notes(midi_segments, [("Oh ", "C4", 0.0, 1.0)])
+
     def test_syllable_is_not_held_for_ever(self):
         # After "Oh" the singing goes on for 10 seconds with words that are not in the lyrics
         pitched_data = pitch_curve([(11.0, 60)])
@@ -162,6 +226,62 @@ class CreateNotesFromSyllablesTest(unittest.TestCase):
         midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
 
         self.assert_notes(midi_segments, [("Oh ", "C4", 0.0, 5.0)])
+
+    def test_loud_word_without_pitch_is_kept(self):
+        # "Hey" is shouted: loud, but the pitch detection is not confident at all
+        pitched_data = pitch_curve([(0.5, None), (1.0, 60)])
+        pitched_data.loudness = [-5.0] * len(pitched_data.times)
+        transcribed_data = [syllable("Hey ", 0.0, 0.4), syllable("you ", 0.5, 1.5)]
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assertEqual([s.word for s in midi_segments], ["Hey ", "you "])
+
+    def test_quiet_word_is_dropped(self):
+        # 25 dB below the singing next to it is a flute or a background singer, whatever its pitch
+        pitched_data = pitch_curve([(1.0, 60), (1.0, 62)])
+        pitched_data.loudness = [-5.0 if time < 1.0 else -30.0 for time in pitched_data.times]
+        transcribed_data = [syllable("Hi ", 0.0, 0.9), syllable("ghost ", 1.3, 1.9)]
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assertEqual([s.word for s in midi_segments], ["Hi "])
+
+    def test_quiet_passage_far_from_loud_singing_is_kept(self):
+        # A quiet verse, the loud chorus comes 10 seconds later
+        pitched_data = pitch_curve([(1.0, 60), (10.0, None), (1.0, 62)])
+        pitched_data.loudness = [-30.0 if time < 1.0 else -5.0 for time in pitched_data.times]
+        transcribed_data = [syllable("soft ", 0.0, 1.0), syllable("loud ", 11.0, 12.0)]
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assert_notes(midi_segments, [("soft ", "C4", 0.0, 1.0), ("loud ", "D4", 11.0, 12.0)])
+
+    def test_passage_that_the_lyrics_do_not_contain_is_only_kept_if_it_is_sung(self):
+        # Neither the spoken line nor the repeated chorus is part of the lyrics
+        pitched_data = pitch_curve([(1.0, 60), (1.0, SPOKEN), (1.0, 62), (1.0, 64)])
+        transcribed_data = [syllable("lyrics ", 0.0, 1.0), syllable("dialogue ", 1.0, 2.0),
+                            syllable("more ", 2.0, 3.0), syllable("chorus ", 3.0, 4.0)]
+        transcribed_data[1].is_unconfirmed = True
+        transcribed_data[3].is_unconfirmed = True
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assertEqual([s.word for s in midi_segments], ["lyrics ", "more ", "chorus "])
+
+    def test_passage_missing_in_the_lyrics_is_left_out_on_request(self):
+        # A spoken introduction on a steady pitch passes as sung
+        pitched_data = pitch_curve([(2.0, 55), (2.0, 60)])
+        transcribed_data = [syllable("bla ", i * 0.2, (i + 1) * 0.2) for i in range(10)]
+        for data in transcribed_data:
+            data.is_unconfirmed = True
+        transcribed_data.append(syllable("song ", 2.0, 4.0))
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+        self.assertEqual(len(midi_segments), 11)
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data, lyrics_only=True)
+        self.assertEqual([s.word for s in midi_segments], ["song "])
 
     def test_word_in_silence_is_dropped(self):
         pitched_data = pitch_curve([(1.0, 60), (1.0, None)])
@@ -196,6 +316,27 @@ class CreateNotesFromSyllablesTest(unittest.TestCase):
         midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
 
         self.assert_notes(midi_segments, [("one ", "C4", 0.0, 1.0), ("two ", "D4", 1.4, 2.7)])
+
+    def test_note_takes_the_pitch_of_its_reliable_frames(self):
+        # Most of the note is sung a bit flat and breathy (the pitch detection is not sure about it),
+        # its clear end is closer to C sharp than to C
+        pitched_data = pitch_curve([(0.5, 60.4), (0.3, 60.6)])
+        pitched_data.confidence = [0.7 if time < 0.5 else 1.0 for time in pitched_data.times]
+        transcribed_data = [syllable("Oh ", 0.0, 0.8)]
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+
+        self.assert_notes(midi_segments, [("Oh ", "C#4", 0.0, 0.8)])
+
+    def test_syllable_without_pitch_becomes_a_rap_note_on_request(self):
+        pitched_data = pitch_curve([(0.5, SPOKEN), (1.0, 60)])
+        transcribed_data = [syllable("Yo ", 0.0, 0.4), syllable("sing ", 0.5, 1.5)]
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data, rap_notes=True)
+        self.assertEqual([(s.word, s.is_rap) for s in midi_segments], [("Yo ", True), ("sing ", False)])
+
+        midi_segments, _ = create_notes_from_syllables(transcribed_data, pitched_data)
+        self.assertEqual([s.is_rap for s in midi_segments], [False, False])
 
     def test_notes_are_quantized_to_the_key(self):
         # C sharp is not part of the key, so both halves of the syllable end up on the same note

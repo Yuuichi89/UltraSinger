@@ -12,10 +12,17 @@ from src.modules.Speech_Recognition.TranscribedData import TranscribedData
 
 class ParseLyricsTest(unittest.TestCase):
     def test_tags_and_section_labels_are_removed(self):
-        lyrics = parse_lyrics("[Verse 1]\nHello world\n\n(Chorus x 2)\nRefrain:\n(Oh oh) again\n")
+        lyrics = parse_lyrics("[Verse 1]\nHello world\n\nChorus x 2\nRefrain:\nPART 2\nagain\n")
 
-        self.assertEqual(lyrics.lines, [["Hello", "world"], ["(Oh", "oh)", "again"]])
+        self.assertEqual(lyrics.lines, [["Hello", "world"], ["again"]])
         self.assertIsNone(lyrics.time_spans)
+
+    def test_background_vocals_in_brackets_are_removed(self):
+        lyrics = parse_lyrics("[00:01.00] Hello world (oh, oh)\n[00:03.00] (Spoken:\n[00:05.00] over two lines)\n"
+                              "[00:07.00] again")
+
+        self.assertEqual(lyrics.lines, [["Hello", "world"], ["again"]])
+        self.assertEqual(lyrics.time_spans, [(1.0, 3.0), (7.0, None)])
 
     def test_synced_lyrics_have_the_time_span_of_every_line(self):
         lyrics = parse_lyrics("[00:12.50] Hello world\n[00:15.00] again\n[01:02.00]\n")
@@ -51,6 +58,8 @@ class CorrectTranscriptionTest(unittest.TestCase):
         corrected = correct_transcription(segments, lyrics)
 
         self.assertEqual([s["text"] for s in corrected.segments], ["Hello world, this is¶", "My second line¶"])
+        self.assertAlmostEqual(corrected.coverage, 4 / 7)
+        self.assertEqual(corrected.heard_words, 4)
         self.assertEqual([(s["start"], s["end"]) for s in corrected.segments], [(0.0, 4.0), (5.0, 8.0)])
         self.assertEqual(corrected.lines, [0, 0, 0, 0, 1, 1, 1])
         self.assertEqual(corrected.heard, [True, False, True, True, False, True, False])
@@ -127,7 +136,7 @@ class RealignToSyncedLyricsTest(unittest.TestCase):
 
         def align(segments_to_align):
             aligned_segments.extend(segments_to_align)
-            return [TranscribedData(word=word + " ", start=segment["start"] + 0.4 + i, end=segment["start"] + 0.9 + i,
+            return [TranscribedData(word=word + " ", start=segment["start"] + 0.8 + i, end=segment["start"] + 1.3 + i,
                                     confidence=confidence_at_time_stamp)
                     for segment in segments_to_align for i, word in enumerate(segment["text"].split())]
 
@@ -141,13 +150,32 @@ class RealignToSyncedLyricsTest(unittest.TestCase):
         # The video is one second behind the lyrics, so the line is searched around 31 s
         self.assertEqual(len(aligned_segments), 1)
         self.assertEqual(aligned_segments[0]["text"], "five six")
-        self.assertAlmostEqual(aligned_segments[0]["start"], 30.6)
+        self.assertAlmostEqual(aligned_segments[0]["start"], 30.2)
         self.assertAlmostEqual(aligned_segments[0]["end"], 41.4)
         self.assertEqual([round(d.start, 1) for d in result], [11.0, 12.0, 21.0, 22.0, 31.0, 32.0, 41.0, 42.0])
         self.assertEqual([d.word for d in result], [d.word for d in transcribed_data])
 
-    def test_line_stays_if_it_fits_worse_at_its_time_stamp(self):
-        transcribed_data, corrected, lyrics, align, _ = self.arrange(36.0, 0.1)
+    def test_line_near_its_time_stamp_stays_if_it_fits_worse_there(self):
+        # Half a second after its time stamp, and the words fit the audio much better there
+        transcribed_data, corrected, lyrics, align, _ = self.arrange(31.5, 0.1)
+
+        result = realign_to_synced_lyrics(transcribed_data, corrected, lyrics, align)
+
+        self.assertEqual([d.start for d in result], [d.start for d in transcribed_data])
+
+    def test_line_far_from_its_time_stamp_is_moved_anyway(self):
+        transcribed_data, corrected, lyrics, align, _ = self.arrange(36.0, 0.4)
+
+        result = realign_to_synced_lyrics(transcribed_data, corrected, lyrics, align)
+
+        self.assertEqual([round(d.start, 1) for d in result], [11.0, 12.0, 21.0, 22.0, 31.0, 32.0, 41.0, 42.0])
+
+    def test_line_stays_if_it_is_not_found_at_its_time_stamp(self):
+        transcribed_data, corrected, lyrics, _, _ = self.arrange(36.0, 0.9)
+
+        def align(segments_to_align):
+            return [TranscribedData(word=word + " ", start=38.0 + i, end=38.5 + i, confidence=0.9)
+                    for segment in segments_to_align for i, word in enumerate(segment["text"].split())]
 
         result = realign_to_synced_lyrics(transcribed_data, corrected, lyrics, align)
 
@@ -181,6 +209,18 @@ class RealignToSyncedLyricsTest(unittest.TestCase):
         self.assertAlmostEqual(result[4].end, 31.8)
         self.assertAlmostEqual(result[5].start, 31.8)
         self.assertAlmostEqual(result[5].end, 32.4)
+
+    def test_lines_from_before_the_start_of_the_recording_are_removed(self):
+        # The video lacks the first 15 seconds: the first line is not in it and was not heard
+        transcribed_data, corrected, lyrics, align, _ = self.arrange(31.0, 0.9)
+        for data in transcribed_data:
+            data.start -= 16.0
+            data.end -= 16.0
+        corrected.heard = [False, False, True, True, True, True, True, True]
+
+        result = realign_to_synced_lyrics(transcribed_data, corrected, lyrics, align)
+
+        self.assertEqual([d.word for d in result], ["three ", "four ", "five ", "six ", "seven ", "eight "])
 
     def test_time_stamps_of_another_recording_are_ignored(self):
         transcribed_data, corrected, lyrics, align, aligned_segments = self.arrange(36.0, 0.9)

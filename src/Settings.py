@@ -26,7 +26,14 @@ class Settings:
     keep_cache = False
     interactive_mode = False
     user_ffmpeg_path = ""
-    quantize_to_key = True  # Quantize notes to the detected key of the song
+    # Quantize notes to the detected key of the song. Off by default: it moves every note that is
+    # not part of the key to a neighbouring one, a semitone away from what is really sung.
+    quantize_to_key = False
+    # For rap songs: write rapped lines and syllables without a measurable pitch as rap notes,
+    # which only count the rhythm
+    rap_notes = False
+    # Leave out everything that the lyrics do not contain (spoken introductions, ad-libs), even if it is sung
+    lyrics_only = False
 
     # Process data Paths
     input_file_path = ""

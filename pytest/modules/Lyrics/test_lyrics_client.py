@@ -21,7 +21,7 @@ class SearchLyricsTest(unittest.TestCase):
 
         lyrics = search_lyrics("Song", "Artist", 180.4)
 
-        self.assertEqual(lyrics, "studio")
+        self.assertEqual(lyrics, ["studio", "live"])
         self.assertEqual(mock_get.call_args.kwargs["params"], {"track_name": "Song", "artist_name": "Artist"})
 
     @patch("src.modules.Lyrics.lyrics_client.requests.get")
@@ -31,7 +31,7 @@ class SearchLyricsTest(unittest.TestCase):
              "syncedLyrics": "[00:01.00] words"},
         ]
 
-        self.assertEqual(search_lyrics("Song", "Artist", 180), "[00:01.00] words")
+        self.assertEqual(search_lyrics("Song", "Artist", 180), ["[00:01.00] words"])
 
     @patch("src.modules.Lyrics.lyrics_client.requests.get")
     def test_unknown_artist_is_not_searched(self, mock_get):
@@ -39,14 +39,14 @@ class SearchLyricsTest(unittest.TestCase):
 
         lyrics = search_lyrics("Song", "Unknown Artist")
 
-        self.assertIsNone(lyrics)
+        self.assertEqual(lyrics, [])
         self.assertEqual(mock_get.call_args.kwargs["params"], {"track_name": "Song"})
 
     @patch("src.modules.Lyrics.lyrics_client.requests.get")
     def test_failed_search_finds_nothing(self, mock_get):
         mock_get.side_effect = requests.ConnectionError("offline")
 
-        self.assertIsNone(search_lyrics("Song", "Artist"))
+        self.assertEqual(search_lyrics("Song", "Artist"), [])
 
 
 if __name__ == "__main__":

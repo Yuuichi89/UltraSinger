@@ -57,8 +57,10 @@ def print_help() -> None:
     --create_audio_chunks   Enable creation of audio chunks. Audio chunks are disabled by default.
     --keep_cache            Keep cache folder after creation. Cache folder is removed by default.
     --plot                  Enable creation of plots. Plots are disabled by default.
-    --quantize_to_key       Quantize notes to the detected musical key. This removes slides and out-of-key notes. Enabled by default.
-    --disable_quantize_to_key  Keep the raw pitch detection without key quantization.
+    --lyrics_only           Leave out everything that the lyrics do not contain (spoken introductions, ad-libs), even if it is sung. Disabled by default.
+    --rap_notes             For rap songs: write rapped lines (fast, hardly any held notes) as rap notes, which only count the rhythm. Disabled by default.
+    --quantize_to_key       Quantize notes to the detected musical key. This moves out-of-key notes to a neighbouring note of the key. Disabled by default.
+    --disable_quantize_to_key  Keep the notes as they are sung, without key quantization (default).
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --musescore_path        path to MuseScore executable
     --keep_numbers          Transcribe numbers as digits and not words
