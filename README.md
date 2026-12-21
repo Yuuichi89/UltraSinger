@@ -106,8 +106,9 @@ _Not all options working now!_
     default  Creates all
 
     [separation]
-    # Default is htdemucs
-    --demucs              Model name htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q >> ((default) is htdemucs)
+    # Default is bs_roformer with a gpu and demucs on a cpu
+    --separator           demucs|bs_roformer >> BS-RoFormer separates the vocals cleaner, but needs a gpu to be fast
+    --demucs              Demucs model name htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q >> ((default) is htdemucs)
 
     [transcription]
     # Default is whisper
@@ -118,6 +119,8 @@ _Not all options working now!_
     --whisper_batch_size    Reduce if low on GPU mem >> ((default) is 16)
     --whisper_compute_type  Change to "int8" if low on GPU mem (may reduce accuracy) >> ((default) is "float16" for cuda devices, "int8" for cpu)
     --keep_numbers          Numbers will be transcribed as numerics instead of as words
+    --lyrics                Text file with the lyrics of the song. They replace the transcribed text
+    --disable_lyrics_search Do not search the lyrics of the song online >> ((default) is False)
 
     [extra]
     --disable_hyphenation   Disable word hyphenation. Hyphenation is enabled by default.
@@ -126,7 +129,10 @@ _Not all options working now!_
     --create_audio_chunks   Enable creation of audio chunks. Audio chunks are disabled by default.
     --keep_cache            Keep cache folder after creation. Cache folder is removed by default.
     --plot                  Enable creation of plots. Plots are disabled by default.
-    --quantize_to_key       Quantize notes to detected musical key. Removes pitch slides and out-of-key notes. >> ((default) is enabled)
+    --lyrics_only           Leave out everything that the lyrics do not contain (spoken introductions, ad-libs), even if it is sung. Disabled by default.
+    --rap_notes             For rap songs: write rapped lines (fast, hardly any held notes) as rap notes, which only count the rhythm. Disabled by default.
+    --quantize_to_key       Quantize notes to detected musical key. Moves out-of-key notes to a neighbouring note of the key. >> ((default) is disabled)
+    --disable_quantize_to_key  Keep the notes as they are sung, without key quantization (default).
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --musescore_path        path to MuseScore executable
     --keep_numbers          Transcribe numbers as digits and not words
@@ -200,6 +206,22 @@ Example for romanian:
 -i XYZ --whisper_align_model "gigant/romanian-wav2vec2"
 ```
 
+#### 📜 Lyrics
+
+Transcribing sung words is error-prone. If the lyrics of a song are known, UltraSinger uses them
+instead: the transcription then only tells when which part of the lyrics is sung.
+
+By default the lyrics are searched on [LRCLIB](https://lrclib.net) by artist and title. They are
+only used if they fit what was heard, so a wrong search result does no harm.
+You can also provide the lyrics as a text file (one line of the lyrics per line):
+```commandline
+-i XYZ --lyrics "lyrics.txt"
+```
+To use the transcription only:
+```commandline
+-i XYZ --disable_lyrics_search
+```
+
 #### ✍️ Hyphenation
 
 Is on by default. Can also be deactivated if hyphenation does not produce
@@ -226,14 +248,37 @@ you have the option to disable this function; in which case the original audio f
 -i XYZ --disable_separation
 ```
 
+With a GPU the vocals are separated with `BS-RoFormer`, which leaves less of the instruments in the
+vocals than `Demucs` does, so the lyrics are understood better. Without a GPU it would take very long,
+so `Demucs` is used there. You can choose the separator yourself:
+
+```commandline
+-i XYZ --separator demucs
+-i XYZ --separator bs_roformer
+```
+
+### 🎤 Rap
+
+Nobody can hit the pitch of rapped lines syllable by syllable. UltraStar has rap notes for them,
+which only count the rhythm. Whether a line is rapped or just sung fast can not be told reliably
+for any song, so this has to be turned on for the songs that are rap songs:
+
+```commandline
+-i XYZ --rap_notes
+```
+
+Lines with at least 4 syllables per second or hardly any held notes become rap notes then,
+slower lines with held notes (a sung hook) keep their pitch.
+
 ### 🎵 Key Quantization
 
-By default, UltraSinger quantizes all detected notes to the detected musical key of the song. This helps to:
-* Remove pitch slides and vocal transitions between notes
-* Correct out-of-key notes from pitch detection errors
+The notes are written as they are sung. Slides and vocal transitions between notes are already
+removed when the notes are created.
 
-If you want to keep the raw pitch detection without quantization, set `quantize_to_key = False`.
-For most songs  quantization should produces better results.
+With `--quantize_to_key` all notes are moved to the detected musical key of the song in addition.
+This is off by default: singers leave the key on purpose, and the key is not always detected
+correctly. Every note that is moved ends up a semitone away from what is really sung
+(7 to 43 % of the notes in the songs this was measured on).
 
 ### Sheet Music
 

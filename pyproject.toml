@@ -20,6 +20,7 @@ dependencies = [
     "swift-f0",
     "pydub",
     "demucs",
+    "audio-separator",
     "ffmpeg-python",
     "matplotlib",
     "musicbrainzngs",

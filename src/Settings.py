@@ -26,7 +26,14 @@ class Settings:
     keep_cache = False
     interactive_mode = False
     user_ffmpeg_path = ""
-    quantize_to_key = True  # Quantize notes to the detected key of the song
+    # Quantize notes to the detected key of the song. Off by default: it moves every note that is
+    # not part of the key to a neighbouring one, a semitone away from what is really sung.
+    quantize_to_key = False
+    # For rap songs: write rapped lines and syllables without a measurable pitch as rap notes,
+    # which only count the rhythm
+    rap_notes = False
+    # Leave out everything that the lyrics do not contain (spoken introductions, ad-libs), even if it is sung
+    lyrics_only = False
 
     # Process data Paths
     input_file_path = ""
@@ -35,7 +42,8 @@ class Settings:
     language = None
     format_version = FormatVersion.V1_2_0
 
-    # Demucs
+    # Separation
+    separator = None  # demucs|bs_roformer, None: bs_roformer with a gpu, demucs on a cpu
     demucs_model = DemucsModel.HTDEMUCS  # htdemucs|htdemucs_ft|htdemucs_6s|hdemucs_mmi|mdx|mdx_extra|mdx_q|mdx_extra_q|SIG
 
     # Whisper
@@ -46,6 +54,10 @@ class Settings:
     whisper_batch_size = 16   # reduce if low on GPU mem
     whisper_compute_type = None   # change to "int8" if low on GPU mem (may reduce accuracy)
     keep_numbers = False
+
+    # Lyrics
+    lyrics_file_path = None  # Text file with the lyrics of the song
+    search_lyrics = True  # Search the lyrics on LRCLIB if no lyrics file is given
 
     # Device
     pytorch_device = 'cpu'  # cpu|cuda

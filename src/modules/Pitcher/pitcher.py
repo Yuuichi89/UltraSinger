@@ -70,7 +70,17 @@ def get_pitch_with_swift_f0(
     frequencies = [float(f) for f in result.pitch_hz]
     confidence = [float(c) for c in result.confidence]
 
-    return PitchedData(times, frequencies, confidence)
+    return PitchedData(times, frequencies, confidence, get_loudness(audio, sample_rate, times))
+
+
+def get_loudness(audio: np.ndarray, sample_rate: int, times: list[float], window: float = 0.032) -> list[float]:
+    """Loudness (dB) of the audio in a window (seconds) around each of the given times"""
+    energy = np.concatenate(([0.0], np.cumsum(audio.astype(np.float64) ** 2)))
+    centers = np.asarray(times) * sample_rate
+    first = np.clip(np.round(centers - window * sample_rate / 2), 0, len(audio)).astype(int)
+    last = np.clip(np.round(centers + window * sample_rate / 2), 0, len(audio)).astype(int)
+    mean_energy = (energy[last] - energy[first]) / np.maximum(last - first, 1)
+    return [float(loudness) for loudness in 10 * np.log10(mean_energy + 1e-10)]
 
 
 def get_pitched_data_with_high_confidence(

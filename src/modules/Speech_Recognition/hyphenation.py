@@ -2,6 +2,7 @@
 
 import string
 
+import requests
 from hyphen import Hyphenator, dictools
 from tqdm import tqdm
 
@@ -98,8 +99,25 @@ def __insert_removed_symbols(separated_array, removed_indices, symbols):
 
 def __create_hyphenator(lang_region: str) -> Hyphenator:
     """Create hyphenator"""
-    hyphenator = Hyphenator(lang_region)
+    try:
+        hyphenator = Hyphenator(lang_region)
+    except requests.HTTPError:
+        __install_dictionary_from_subfolder(lang_region)
+        hyphenator = Hyphenator(lang_region)
     return hyphenator
+
+
+def __install_dictionary_from_subfolder(lang_region: str) -> None:
+    """Install a hyphenation dictionary that pyhyphen can not find on its own.
+
+    LibreOffice keeps the dictionary of some languages (e.g. French) in a subfolder
+    named "dictionaries", where pyhyphen does not look for it.
+    """
+    language = lang_region.split("_")[0]
+    url = f"{dictools.DEFAULT_REPOSITORY}{lang_region}/dictionaries/hyph_{language}.dic"
+    response = requests.get(url, timeout=30)
+    response.raise_for_status()
+    dictools.Dictionaries().add(lang_region, response.content, [lang_region], url)
 
 
 def hyphenation(word: str, hyphenator: Hyphenator) -> list[str] | None:

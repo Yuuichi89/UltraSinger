@@ -15,3 +15,6 @@ test_output
 output
 /UltraSinger*.spec
 /registry_path.txt
+
+# your own songs to convert (not part of the repo)
+songs/

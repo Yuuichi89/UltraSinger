@@ -1,9 +1,8 @@
 from rich.console import Console  
 from rich.table import Table
 from Settings import Settings  
-from modules.Audio.separation import DemucsModel
+from modules.Audio.separation import DemucsModel, Separator
 from modules.Speech_Recognition.Whisper import WhisperModel
-from modules.DeviceDetection.device_detection import check_gpu_support
 
 import os  
   
@@ -115,8 +114,6 @@ def configure_additional_options(console, settings, header):
         # Device settings based on CPU usage  
         if settings.force_cpu:  
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"  
-        else:  
-            settings.tensorflow_device, settings.pytorch_device = check_gpu_support()  
   
         # Force Whisper CPU Usage  
         settings.force_whisper_cpu = console.input(  
@@ -165,7 +162,7 @@ def configure_additional_options(console, settings, header):
             f"\n{header} Enter the path to [green]ffmpeg[/green] executable folder (leave empty for default): "
         ).strip()
         if ffmpeg_path:
-            settings.ffmpeg_path = ffmpeg_path
+            settings.user_ffmpeg_path = ffmpeg_path
   
 def init_settings_interactive(settings: Settings) -> Settings:  
     ULTRASINGER_HEAD = "[bold green][UltraSinger][/bold green]"  
@@ -174,7 +171,9 @@ def init_settings_interactive(settings: Settings) -> Settings:
     get_input_file(console, settings, ULTRASINGER_HEAD)
     get_output_folder(console, settings, ULTRASINGER_HEAD)  
     settings.whisper_model = select_model(console, ULTRASINGER_HEAD, WhisperModel, "Whisper", WhisperModel.LARGE_V2)  
-    settings.demucs_model = select_model(console, ULTRASINGER_HEAD, DemucsModel, "Demucs", DemucsModel.HTDEMUCS)  
+    settings.separator = select_model(console, ULTRASINGER_HEAD, Separator, "Separation", Separator.BS_ROFORMER)
+    if settings.separator == Separator.DEMUCS:
+        settings.demucs_model = select_model(console, ULTRASINGER_HEAD, DemucsModel, "Demucs", DemucsModel.HTDEMUCS)
   
     configure_additional_options(console, settings, ULTRASINGER_HEAD)  
   
